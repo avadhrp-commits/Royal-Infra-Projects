@@ -664,6 +664,13 @@
     bindCommon(v);
   }
 
+  // Default deadline from priority, counted from the planned start: Low 1 month, Normal 10 days, High 3 days, Emergency tomorrow
+  var DEADLINE_DAYS = { Low: 30, Normal: 10, High: 3, Emergency: 1 };
+  function defaultDue(priority, startLocal) {
+    var s0 = startLocal ? new Date(startLocal) : new Date();
+    if (isNaN(s0)) s0 = new Date();
+    return toLocalInput(new Date(s0.getTime() + (DEADLINE_DAYS[priority] || 10) * 864e5).toISOString());
+  }
   function taskForm(t, preset) {
     var isNew = !t; t = t || {};
     preset = preset || {};
@@ -677,6 +684,7 @@
         .sort(function (a, b) { return a.seq - b.seq; }).map(function (x) { return { v: x.id, l: '#' + x.seq + ' ' + x.code + ' – ' + x.title }; }), t.depends_on, '— none —');
     };
     var pri = t.priority || preset.priority || 'Normal';
+    var startNow = toLocalInput(new Date(Math.floor(now() / 60000) * 60000).toISOString());
     var note = '';
     if (!plan) {
       if (pri === 'Emergency' && isNew) note = 'Emergencies are raised immediately – no approval needed.';
@@ -697,16 +705,23 @@
         '<label class="f"><span>Category</span><select name="category">' + opts(Core.CATEGORIES, t.category || 'Site Work') + '</select></label></div>' +
         '<div class="grid2"><label class="f"><span class="req">Responsible officer</span><select name="assignee" id="tfAssignee">' + opts(assignees.map(function (u) { return { v: u.id, l: u.name + ' (' + roleName(u.role) + ')' }; }), t.assignee || preset.assignee || (exec ? me().id : ''), exec ? null : 'Select…') + '</select></label>' +
         '<label class="f"><span>Sub-contractor (executes the work)</span><select name="subcontractor_id" id="tfSub">' + opts(subs.map(function (x) { return { v: x.id, l: x.name + (x.trade ? ' – ' + x.trade : '') }; }), curSub, '— own team —') + '</select></label></div>' +
-        '<div class="grid2"><label class="f"><span>Priority</span><select name="priority">' + opts(Core.PRIORITIES, pri) + '</select></label>' +
+        '<div class="grid2"><label class="f"><span>Priority</span><select name="priority" id="tfPri">' + opts(Core.PRIORITIES, pri) + '</select></label>' +
         '<label class="f"><span>Depends on (previous step)</span><select name="depends_on" id="tfDep">' + depOptions(pid) + '</select></label></div>' +
-        '<div class="grid2"><label class="f"><span>Planned start</span><input type="datetime-local" name="planned_start" value="' + esc(toLocalInput(t.planned_start)) + '"></label>' +
-        '<label class="f"><span>Target completion</span><input type="datetime-local" name="due_at" value="' + esc(toLocalInput(t.due_at || (isNew && pri === 'Emergency' ? new Date(now() + 4 * 3600e3).toISOString() : ''))) + '"></label></div>' +
+        '<div class="grid2"><label class="f"><span>Planned start</span><input type="datetime-local" name="planned_start" id="tfStart" value="' + esc(isNew ? startNow : toLocalInput(t.planned_start)) + '"></label>' +
+        '<label class="f"><span>Target completion' + (isNew ? ' <span class="muted">(auto from priority – change if needed)</span>' : '') + '</span><input type="datetime-local" name="due_at" id="tfDue" value="' + esc(isNew ? defaultDue(pri, startNow) : toLocalInput(t.due_at)) + '"></label></div>' +
+        (isNew ? '<div class="small muted" style="margin:-6px 0 12px">Default deadline: Low – 1 month · Normal – 10 days · High – 3 days · Emergency – tomorrow.</div>' : '') +
         '<label class="f"><span>Description / instructions</span><textarea name="description" rows="4">' + esc(t.description) + '</textarea></label>' +
         (!isNew ? '<label class="f"><span>Reason for revision <span class="muted">(required if target date, start date, officer or priority changes)</span></span><input type="text" name="reason" placeholder="e.g. Material delayed by supplier"></label>' : ''),
       submit: isNew ? (pri === 'Emergency' ? 'Raise Emergency' : (plan ? 'Create Task' : 'Send for approval')) : (plan ? 'Save changes' : 'Send for approval'),
       onOpen: function (m) {
         $('#tfProject', m.el).onchange = function () { $('#tfDep', m.el).innerHTML = depOptions(this.value); };
         $('#tfSub', m.el).onchange = function () { var x = sub(this.value), a = $('#tfAssignee', m.el); if (x && !exec && !a.value) a.value = x.supervisor; };
+        if (isNew) {
+          var dueEdited = false, dueEl = $('#tfDue', m.el), startEl = $('#tfStart', m.el), priEl = $('#tfPri', m.el);
+          var refreshDue = function () { if (!dueEdited) dueEl.value = defaultDue(priEl.value, startEl.value); };
+          dueEl.oninput = function () { dueEdited = true; };
+          priEl.onchange = refreshDue; startEl.onchange = refreshDue;
+        }
       },
       onSubmit: function (d) {
         if (!isNew) d.id = t.id;
