@@ -1,30 +1,44 @@
 /* Royal Infra Projects - Task Planning & Monitoring (front end) */
 (function () {
   'use strict';
-  var API_URL = ((window.RIP_CONFIG || {}).API_URL || '').trim();
+  var FORCE_DEMO = /[?&]demo\b/.test(location.search);
+  var API_URL = FORCE_DEMO ? '' : ((window.RIP_CONFIG || {}).API_URL || '').trim();
   var DEMO = !API_URL;
   var TOKEN_KEY = DEMO ? 'rip_demo_token' : 'rip_token';
-  var token = lsGet(TOKEN_KEY);
+  var VTOKEN_KEY = TOKEN_KEY + '_visitor';
+  var token = ssGet(VTOKEN_KEY) || lsGet(TOKEN_KEY);
   var S = null;                 // server state
   var busy = 0;
+  var lastCounts = null;
   var $app = document.getElementById('app');
+  var baseTitle = document.title;
   var ui = {
-    tasks: { q: '', project: '', who: '', status: 'open', priority: '', overdue: false },
+    tasks: { q: '', project: '', who: '', sub: '', status: 'open', priority: '', overdue: false },
     seq: { project: '', order: null, reason: '' },
     reports: { who: '', project: '', from: '', to: '' },
-    perf: { range: 'month' }
+    perf: { range: 'month' },
+    work: { who: '', calStart: 0 },
+    summary: { period: 'today', from: '', to: '', data: null, key: '' },
+    reads: { who: '', project: '', sub: '', from: '', to: '', rec: '', q: '', sel: {}, open: {} },
+    bc: { tpl: 'today', project: '', text: '' }
   };
 
   /* ================= utilities ================= */
   function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function lsSet(k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) { } }
+  function ssGet(k) { try { return sessionStorage.getItem(k); } catch (e) { return null; } }
+  function ssSet(k, v) { try { if (v == null) sessionStorage.removeItem(k); else sessionStorage.setItem(k, v); } catch (e) { } }
   function esc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
   function $(sel, root) { return (root || document).querySelector(sel); }
   function $$(sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); }
   function now() { return Date.now(); }
   function ms(iso) { return iso ? Date.parse(iso) : NaN; }
+  function dayStart(t) { var d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); }
   var dtf = new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
   var df = new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+  var dfs = new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short' });
+  var wdf = new Intl.DateTimeFormat('en-IN', { weekday: 'short' });
+  var mf = new Intl.DateTimeFormat('en-IN', { month: 'long', year: 'numeric' });
   function fmtDT(iso) { return iso && !isNaN(ms(iso)) ? dtf.format(new Date(iso)) : '—'; }
   function fmtD(iso) { return iso ? df.format(new Date(iso.length === 10 ? iso + 'T00:00:00' : iso)) : '—'; }
   function dur(msv) {
@@ -40,22 +54,19 @@
     var t = a < 3600e3 ? Math.round(a / 60e3) + 'm' : a < 86400e3 ? Math.round(a / 3600e3) + 'h' : Math.round(a / 86400e3) + 'd';
     return diff < 0 ? t + ' ago' : 'in ' + t;
   }
+  function p2(n) { return (n < 10 ? '0' : '') + n; }
   function toLocalInput(iso) {
     if (!iso) return '';
     var d = new Date(iso); if (isNaN(d)) return '';
-    var p = function (n) { return (n < 10 ? '0' : '') + n; };
-    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + 'T' + p(d.getHours()) + ':' + p(d.getMinutes());
+    return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()) + 'T' + p2(d.getHours()) + ':' + p2(d.getMinutes());
   }
   function fromLocalInput(v) { if (!v) return ''; var d = new Date(v); return isNaN(d) ? '' : d.toISOString(); }
-  function todayStr(offsetDays) {
-    var d = new Date(); d.setDate(d.getDate() + (offsetDays || 0));
-    var p = function (n) { return (n < 10 ? '0' : '') + n; };
-    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
-  }
+  function dateStr(t) { var d = new Date(t); return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()); }
+  function todayStr(offsetDays) { var d = new Date(); d.setDate(d.getDate() + (offsetDays || 0)); return dateStr(d.getTime()); }
   function toast(msg, bad) {
     var t = document.getElementById('toast');
     t.textContent = msg; t.className = 'toast show' + (bad ? ' bad' : '');
-    clearTimeout(toast._t); toast._t = setTimeout(function () { t.className = 'toast'; }, 3200);
+    clearTimeout(toast._t); toast._t = setTimeout(function () { t.className = 'toast'; }, 3600);
   }
   function setBusy(d) {
     busy += d;
@@ -66,21 +77,34 @@
 
   /* ================= data helpers ================= */
   function me() { return S.me; }
-  function isOwner() { return S && S.me.role === 'owner'; }
+  function role() { return S ? S.me.role : ''; }
+  function isTop() { return role() === 'owner'; }
+  function canPlan() { return role() === 'owner' || role() === 'manager'; }
+  function isVisitor() { return role() === 'visitor'; }
+  function isPlanner() { return role() === 'planner'; }
+  function isExecutor() { return role() === 'executor'; }
   function user(id) { for (var i = 0; i < S.users.length; i++) if (S.users[i].id === id) return S.users[i]; return null; }
   function uname(id) { var u = user(id); return u ? u.name : (id || '—'); }
   function project(id) { for (var i = 0; i < S.projects.length; i++) if (S.projects[i].id === id) return S.projects[i]; return null; }
   function pname(id) { var p = project(id); return p ? p.name : '—'; }
+  function sub(id) { for (var i = 0; i < S.subcontractors.length; i++) if (S.subcontractors[i].id === id) return S.subcontractors[i]; return null; }
+  function subname(id) { var x = sub(id); return x ? x.name : ''; }
   function task(id) { for (var i = 0; i < S.tasks.length; i++) if (S.tasks[i].id === id) return S.tasks[i]; return null; }
   function isOpen(t) { return Core.OPEN.indexOf(t.status) >= 0; }
   function isDone(t) { return t.status === 'Completed' || t.status === 'Verified'; }
   function isOverdue(t) { return isOpen(t) && t.due_at && ms(t.due_at) < now(); }
-  function activeUsers() { return S.users.filter(function (u) { return u.active; }); }
+  function staff() { return S.users.filter(function (u) { return u.active && u.role !== 'visitor'; }); }
   function activeProjects() { return S.projects.filter(function (p) { return p.active; }); }
-  function canAct(t) { return isOwner() || t.assignee === me().id; }
+  function approvedSubs() { return S.subcontractors.filter(function (x) { return x.status === 'approved' && x.active; }); }
+  function supervisorOf(t) { var x = t.subcontractor_id ? sub(t.subcontractor_id) : null; return x ? x.supervisor : ''; }
+  function canAct(t) { return !isVisitor() && (canPlan() || t.assignee === me().id || supervisorOf(t) === me().id); }
+  function roleName(r) { return (S.roles || Core.ROLES)[r] || r; }
+  function approverNames(r) { var n = S.users.filter(function (u) { return u.role === r && u.active; }).map(function (u) { return u.name.split(' ')[0]; }); return n.join(' / ') || (r === 'owner' ? 'Owner' : 'Manager'); }
   function responseMs(t) { var a = ms(t.acknowledged_at || t.started_at); return isNaN(a) ? null : a - ms(t.assigned_at || t.created_at); }
   function resolutionMs(t) { var c = ms(t.completed_at); return isNaN(c) ? null : c - ms(t.assigned_at || t.created_at); }
   function onTime(t) { return isDone(t) && (!t.due_at || ms(t.completed_at) <= ms(t.due_at)); }
+  function avg(a) { return a.length ? a.reduce(function (x, y) { return x + y; }, 0) / a.length : null; }
+  function pct(x) { return x == null ? '—' : Math.round(x * 100) + '%'; }
   function statusBadge(st) {
     var c = { 'Not Started': 'ns', 'In Progress': 'ip', 'On Hold': 'oh', 'Completed': 'co', 'Verified': 've', 'Cancelled': 'ca' }[st] || 'ns';
     return '<span class="b b-' + c + '">' + esc(st) + '</span>';
@@ -96,6 +120,8 @@
       return (pr[a.priority] - pr[b.priority]) || (a.seq - b.seq);
     });
   }
+  function pendingFor() { return (S.requests || []).filter(function (q) { return q.status === 'pending' && (isTop() || (role() === 'manager' && q.approver_role === 'manager')); }); }
+  function pendingVisitors() { return (S.visitors || []).filter(function (v) { return v.status === 'pending'; }); }
 
   /* ================= API ================= */
   function demoEnv() {
@@ -104,39 +130,64 @@
         load: function (t) { try { return JSON.parse(lsGet('rip_demo_' + t) || '[]'); } catch (e) { return []; } },
         save: function (t, rows) { lsSet('rip_demo_' + t, JSON.stringify(rows)); }
       },
+      files: {
+        save: function (b64, mime) { var id = 'demo' + String(Math.random()).slice(2, 12) + Date.now().toString(36); lsSet('rip_demo_img_' + id, 'data:' + mime + ';base64,' + b64); return id; },
+        load: function (id) { return lsGet('rip_demo_img_' + id) || ''; },
+        remove: function (id) { lsSet('rip_demo_img_' + id, null); }
+      },
       uid: function () { return (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2) + Date.now()).replace(/-/g, ''); }
     };
   }
+  function demoReset() {
+    Object.keys(Core.TABLES).forEach(function (t) { lsSet('rip_demo_' + t, null); }); lsSet('rip_demo_version', null);
+    try { Object.keys(localStorage).filter(function (k) { return k.indexOf('rip_demo_img_') === 0; }).forEach(function (k) { localStorage.removeItem(k); }); } catch (e) { }
+  }
   function demoSeed() {
-    if (lsGet('rip_demo_users')) return;
+    if (lsGet('rip_demo_version') === '3') return;
+    demoReset();
     var env = demoEnv();
     Core.setup(env.store, [
-      { id: 'ap', name: 'Avadh R Patel', role: 'owner', title: 'Owner & Planner', password: 'demo' },
-      { id: 'hp', name: 'Harshal D Patel', role: 'owner', title: 'Owner & Planner', password: 'demo' },
-      { id: 'ss', name: 'Sahil Sudani', role: 'officer', title: 'Responsible Officer 1', password: 'demo' },
-      { id: 'mp', name: 'Montu', role: 'officer', title: 'Responsible Officer 2', password: 'demo' }
-    ], env);
+      { id: 'ap', name: 'Avadh R Patel', role: 'owner', title: 'Owner - Planner & Execution Officer', phone: '+919999900001', email: 'ap@example.com', password: 'demo' },
+      { id: 'hp', name: 'Harshal D Patel', role: 'manager', title: 'Planner & Execution - Responsible', phone: '+919999900002', email: 'hp@example.com', password: 'demo' },
+      { id: 'ss', name: 'Sahil Sudani', role: 'planner', title: 'Planner (changes need approval)', phone: '+919999900003', email: 'ss@example.com', password: 'demo' },
+      { id: 'mp', name: 'Mahendra Parmar (Montu)', role: 'executor', title: 'Ground-level Execution', phone: '+919999900004', email: 'mp@example.com', password: 'demo' },
+      { id: 'visitor', name: 'Visitor', role: 'visitor', title: 'Review / Monitoring (view only)', password: 'demo' }
+    ], env, { wa_group: 'https://chat.whatsapp.com/DEMOGROUP' });
     var call = function (a, d, tk) { return Core.handle({ action: a, data: d, token: tk }, env); };
-    var A = call('login', { userid: 'ap', password: 'demo' });
-    call('saveProject', { name: 'Sample Site - Residential Block A', location: 'Sample location' }, A.token);
-    var st = call('state', {}, A.token).state, pid = st.projects[1].id, gid = st.projects[0].id;
-    var H = 3600e3, n = now(), iso = function (o) { return new Date(n + o).toISOString(); };
-    var mk = function (d) { return call('saveTask', d, A.token).task; };
-    var t1 = mk({ title: 'Site survey & layout marking', project_id: pid, category: 'Site Work', priority: 'High', assignee: 'ss', due_at: iso(-30 * H), description: 'Total station survey and layout as per drawing R2.' });
-    var t2 = mk({ title: 'Excavation for footings', project_id: pid, category: 'Civil', priority: 'Normal', assignee: 'ss', depends_on: t1.id, due_at: iso(48 * H) });
-    mk({ title: 'PCC below footings', project_id: pid, category: 'Civil', priority: 'Normal', assignee: 'mp', depends_on: t2.id, due_at: iso(96 * H) });
-    var t4 = mk({ title: 'Cement & steel procurement for foundation', project_id: pid, category: 'Material / Procurement', priority: 'High', assignee: 'mp', due_at: iso(-5 * H) });
-    mk({ title: 'Dewatering pump breakdown at pit 3', project_id: pid, category: 'Machinery', priority: 'Emergency', assignee: 'mp', due_at: iso(4 * H), description: 'Pump stopped; water level rising in pit 3.' });
-    mk({ title: 'Labour licence renewal', project_id: gid, category: 'Approvals / Liaison', priority: 'Low', assignee: 'ss', due_at: iso(10 * 24 * H) });
-    var S1 = call('login', { userid: 'ss', password: 'demo' }), M1 = call('login', { userid: 'mp', password: 'demo' });
-    call('taskAction', { id: t1.id, op: 'start' }, S1.token);
-    call('taskAction', { id: t1.id, op: 'complete', note: 'Layout completed and checked with client engineer.' }, S1.token);
-    call('taskAction', { id: t2.id, op: 'start' }, S1.token);
-    call('addUpdate', { id: t2.id, note: '40% footings excavated, JCB on site.', progress: 40 }, S1.token);
-    call('taskAction', { id: t4.id, op: 'start' }, M1.token);
-    call('saveReport', { date: todayStr(-1), project_id: pid, work_done: 'Layout marking completed. Excavation started for F1-F6.', manpower: '1 JCB, 8 labour', materials: 'Lime 10 bags', issues: '', next_plan: 'Continue excavation F7-F12', weather: 'Clear' }, S1.token);
-    ['ss', 'mp'].forEach(function () { });
+    var A = call('login', { userid: 'ap', password: 'demo' }).token;
+    var H = call('login', { userid: 'hp', password: 'demo' }).token;
+    var SS = call('login', { userid: 'ss', password: 'demo' }).token;
+    var M = call('login', { userid: 'mp', password: 'demo' }).token;
+    call('saveProject', { name: 'Sample Site - 66kV Substation', location: 'Sanand' }, A);
+    var st = call('state', {}, A).state, pid = st.projects[1].id, gid = st.projects[0].id;
+    call('saveSubcontractor', { name: 'Shree Ganesh Civil Works', trade: 'Civil', phone: '', supervisor: 'mp' }, H);
+    var subId = call('state', {}, A).state.subcontractors[0].id;
+    var H1 = 3600e3, n = now(), iso = function (o) { return new Date(n + o).toISOString(); };
+    var mk = function (d, tk) { return call('saveTask', d, tk || A).task; };
+    var t1 = mk({ title: 'Site survey & layout marking', project_id: pid, category: 'Site Work', priority: 'High', assignee: 'ss', planned_start: iso(-72 * H1), due_at: iso(-30 * H1), description: 'Total station survey and layout as per drawing R2.' });
+    var t2 = mk({ title: 'Excavation for foundations', project_id: pid, category: 'Civil', priority: 'Normal', assignee: 'mp', subcontractor_id: subId, depends_on: t1.id, planned_start: iso(-20 * H1), due_at: iso(48 * H1) });
+    mk({ title: 'PCC below foundations', project_id: pid, category: 'Civil', priority: 'Normal', assignee: 'mp', subcontractor_id: subId, depends_on: t2.id, planned_start: iso(50 * H1), due_at: iso(96 * H1) });
+    var t4 = mk({ title: 'Cement & steel procurement', project_id: pid, category: 'Material / Procurement', priority: 'High', assignee: 'hp', due_at: iso(-5 * H1) });
+    mk({ title: 'Transformer delivery inspection', project_id: pid, category: 'Quality', priority: 'Normal', assignee: 'ap', due_at: iso(6 * H1) });
+    mk({ title: 'Labour licence renewal', project_id: gid, category: 'Approvals / Liaison', priority: 'Low', assignee: 'ss', due_at: iso(10 * 24 * H1) });
+    call('taskAction', { id: t1.id, op: 'start' }, SS);
+    call('taskAction', { id: t1.id, op: 'complete', note: 'Layout completed and checked with client engineer.' }, SS);
+    call('taskAction', { id: t2.id, op: 'start' }, M);
+    call('addUpdate', { id: t2.id, note: '40% excavated, JCB on site.', progress: 40 }, M);
+    call('taskAction', { id: t4.id, op: 'start' }, H);
+    mk({ title: 'Dewatering pump breakdown at pit 3', project_id: pid, category: 'Machinery', priority: 'Emergency', assignee: 'mp', due_at: iso(4 * H1), description: 'Pump stopped; water level rising.' }, M);
+    call('saveTask', { title: 'Cable trench marking for 11kV feeders', project_id: pid, category: 'Electrical', assignee: 'mp', due_at: iso(72 * H1) }, SS);
+    call('saveTask', { id: t4.id, title: 'Cement & steel procurement', project_id: pid, category: 'Material / Procurement', priority: 'Emergency', assignee: 'hp', due_at: iso(-5 * H1), reason: 'Supplier delay is stopping the foundation work' }, SS);
+    call('saveSubcontractor', { name: 'Om Earthing Solutions', trade: 'Earthing', supervisor: 'mp' }, M);
+    call('saveReport', { date: todayStr(-1), project_id: pid, work_done: 'Layout marking completed. Excavation started.', manpower: '1 JCB, 8 labour', materials: 'Lime 10 bags', issues: '', next_plan: 'Continue excavation', weather: 'Clear' }, SS);
+    call('saveReport', { date: todayStr(-1), project_id: pid, work_done: 'Excavation F1-F6.', manpower: '6 labour', materials: '', issues: 'Pump breakdown at pit 3', next_plan: 'Repair pump', weather: 'Clear' }, M);
+    call('saveSubcontractor', { name: 'Sujitbhai Cable', trade: 'HDD / cable laying', phone: '+919999900011', supervisor: 'mp' }, H);
+    call('saveSubcontractor', { name: 'Mahesh Overhead', trade: 'Overhead line', phone: '+919999900012', supervisor: 'mp' }, H);
+    var subs2 = call('state', {}, A).state.subcontractors, cab = subs2.filter(function (x) { return x.name === 'Sujitbhai Cable'; })[0].id, ovh = subs2.filter(function (x) { return x.name === 'Mahesh Overhead'; })[0].id;
+    call('saveReading', { date: todayStr(), project_id: pid, subcontractor_id: cab, activity: 'Cable laying – HDD', location: 'Location A', location_to: 'Location B', from_val: '0', to_val: '240', unit: 'm', details: '6 Open + 10 Loop', images: [] }, M);
+    call('saveReading', { date: todayStr(), project_id: pid, subcontractor_id: ovh, activity: 'Switch / tapping work', location: 'X location', details: 'AB Switch & Tapping added by Montu', images: [] }, SS);
     lsSet('rip_demo_sessions', '[]');
+    lsSet('rip_demo_version', '3');
   }
   function api(action, data, quiet) {
     if (!quiet) setBusy(1);
@@ -151,14 +202,17 @@
     return p.then(function (res) {
       if (!quiet) setBusy(-1);
       if (!res.ok) {
-        if (res.error === 'SESSION_EXPIRED') { localLogout(); throw new Error('Your session has expired. Please log in again.'); }
+        if (res.error === 'SESSION_EXPIRED') { localLogout(ssGet(VTOKEN_KEY) ? 'Your visitor access has ended. Log in again and ask the Owner to approve.' : 'Your session has expired. Please log in again.'); throw new Error('Session expired'); }
+        if (res.error === 'PENDING_APPROVAL') { renderWaiting(); var e1 = new Error('PENDING_APPROVAL'); e1.silent = true; throw e1; }
+        if (res.error === 'ACCESS_REJECTED') { localLogout('Access was not approved by the Owner.'); throw new Error('Access rejected'); }
         throw new Error(res.error || 'Unknown error');
       }
       if (res.state) S = res.state;
       return res;
     }, function (e) { if (!quiet) setBusy(-1); throw e; });
   }
-  function localLogout() { token = null; lsSet(TOKEN_KEY, null); S = null; closeAllModals(); renderLogin(); }
+  function clearToken() { token = null; lsSet(TOKEN_KEY, null); ssSet(VTOKEN_KEY, null); ssSet(VTOKEN_KEY + '_code', null); }
+  function localLogout(msg) { clearToken(); S = null; lastCounts = null; document.title = baseTitle; closeAllModals(); renderLogin(msg); }
 
   /* ================= modal ================= */
   var modals = [];
@@ -172,7 +226,7 @@
       '</form></div>';
     document.body.appendChild(ov);
     document.body.style.overflow = 'hidden';
-    var m = { el: ov, form: $('form', ov), close: function () { ov.remove(); modals.splice(modals.indexOf(m), 1); if (!modals.length) document.body.style.overflow = ''; if (opts.onClose) opts.onClose(); } };
+    var m = { el: ov, form: $('form', ov), close: function () { ov.remove(); var i = modals.indexOf(m); if (i >= 0) modals.splice(i, 1); if (!modals.length) document.body.style.overflow = ''; if (opts.onClose) opts.onClose(); } };
     modals.push(m);
     $('.modal-close', ov).onclick = m.close;
     $$('[data-close]', ov).forEach(function (b) { b.onclick = m.close; });
@@ -189,7 +243,7 @@
         .then(function () { btns.forEach(function (b) { b.disabled = false; }); });
     };
     if (opts.onOpen) opts.onOpen(m);
-    var first = $('input:not([type=hidden]),select,textarea', ov); if (first && !opts.noFocus) setTimeout(function () { first.focus(); }, 30);
+    var first = $('input:not([type=hidden]):not([readonly]),select,textarea', ov); if (first && !opts.noFocus) setTimeout(function () { first.focus(); }, 30);
     return m;
   }
   function closeAllModals() { while (modals.length) modals[modals.length - 1].close(); }
@@ -222,78 +276,133 @@
     });
   }
 
-  /* ================= login ================= */
-  function renderLogin(msg) {
+  /* ================= login / visitor waiting ================= */
+  var brandHtml = '<div class="brand"><img class="brand-mark" src="logo.png" alt="Royal Infra Projects"><div><div class="brand-name">Royal Infra Projects</div><div class="brand-sub">Internal · Staff only</div></div></div>';
+  function renderLogin(msg, prefill) {
+    stopWaiting();
     $app.innerHTML =
-      '<div class="login-wrap"><div class="login-card">' +
-      '<div class="brand"><div class="brand-mark">RIP</div><div><div class="brand-name">Royal Infra Projects</div><div class="brand-sub">Internal · Staff only</div></div></div>' +
+      '<div class="login-wrap"><div class="login-card">' + brandHtml +
       '<h1>Task Monitor</h1><p class="muted" style="margin:0 0 18px">Sign in with your user ID and password.</p>' +
-      (DEMO ? '<div class="note-box"><b>Demo mode</b> – backend not connected yet. Use user ID <b>ap</b>, <b>hp</b>, <b>ss</b> or <b>mp</b> with password <b>demo</b>.</div>' : '') +
+      (DEMO ? '<div class="note-box"><b>Demo mode</b> – sample data in this browser only. User IDs <b>ap</b>, <b>hp</b>, <b>ss</b>, <b>mp</b>, <b>visitor</b> · password <b>demo</b>.</div>' : '') +
       '<form id="loginForm"><div class="err ' + (msg ? '' : 'hidden') + '">' + esc(msg || '') + '</div>' +
-      '<label class="f"><span>User ID</span><input type="text" name="userid" autocomplete="username" autocapitalize="off" spellcheck="false" required></label>' +
+      '<label class="f"><span>Email / User ID</span><input type="text" name="userid" autocomplete="username" autocapitalize="off" spellcheck="false" value="' + esc(prefill || '') + '" required></label>' +
       '<label class="f"><span>Password</span><input type="password" name="password" autocomplete="current-password" required></label>' +
+      '<label class="f hidden" id="vname"><span class="req">Your name &amp; organisation</span><input type="text" name="visitor_name" maxlength="80" placeholder="e.g. R. Shah – Client PMC"></label>' +
       '<button class="btn primary block" type="submit">Sign in</button></form>' +
       '<p class="small muted" style="margin:18px 0 0;text-align:center"><a href="/">← Back to royalinfraprojects.com</a></p>' +
       '</div></div>';
     var f = $('#loginForm');
-    f.userid.focus();
+    var toggleV = function () { $('#vname').classList.toggle('hidden', f.userid.value.trim().toLowerCase() !== 'visitor'); };
+    f.userid.oninput = toggleV; toggleV();
+    (f.userid.value ? f.password : f.userid).focus();
     f.onsubmit = function (e) {
       e.preventDefault();
       var btn = $('button', f); btn.disabled = true; btn.textContent = 'Signing in…';
-      api('login', { userid: f.userid.value, password: f.password.value }).then(function (r) {
+      var uid = f.userid.value;
+      api('login', { userid: uid, password: f.password.value, visitor_name: f.visitor_name.value }).then(function (r) {
+        if (r.pending) {
+          token = r.token; ssSet(VTOKEN_KEY, token); ssSet(VTOKEN_KEY + '_code', r.code);
+          renderWaiting();
+          return;
+        }
         token = r.token; lsSet(TOKEN_KEY, token);
         if (!location.hash) location.hash = '#dashboard';
         render();
-      }).catch(function (err) { renderLogin(err.message); });
+      }).catch(function (err) {
+        if (err.message === 'VISITOR_NAME_REQUIRED') { renderLogin('Please enter your name and organisation so the Owner knows who is requesting access.', uid); $('#vname').classList.remove('hidden'); return; }
+        renderLogin(err.message, uid);
+      });
     };
+  }
+  var waitTimer = null;
+  function stopWaiting() { if (waitTimer) { clearInterval(waitTimer); waitTimer = null; } }
+  function renderWaiting() {
+    if (waitTimer) return;
+    var code = ssGet(VTOKEN_KEY + '_code') || '—';
+    $app.innerHTML = '<div class="login-wrap"><div class="login-card" style="text-align:center">' + brandHtml.replace('class="brand"', 'class="brand" style="justify-content:center"') +
+      '<div class="spinner"></div><h1>Waiting for approval</h1>' +
+      '<p class="muted">Your view-only access request has been sent to <b>Avadh R Patel</b>. This page opens automatically once approved.</p>' +
+      '<div class="code-box">Request code <b>' + esc(code) + '</b></div>' +
+      '<p class="small muted">Tell Avadh this code so he can identify your request. Access ends when you close this tab.</p>' +
+      '<button class="btn" id="cancelWait">Cancel request</button></div></div>';
+    $('#cancelWait').onclick = function () { stopWaiting(); api('logout', {}, true).catch(function () { }).then(function () { localLogout(); }); };
+    waitTimer = setInterval(function () {
+      api('state', {}, true).then(function () { stopWaiting(); location.hash = '#dashboard'; render(); toast('Access approved – view only'); })
+        .catch(function (e) { if (!e.silent) stopWaiting(); });
+    }, 6000);
   }
 
   /* ================= shell ================= */
   var NAV = [
-    { id: 'dashboard', label: 'Dashboard', ic: '▦' },
-    { id: 'tasks', label: 'Tasks', ic: '☰' },
-    { id: 'emergency', label: 'Emergency', ic: '⚠' },
-    { id: 'sequence', label: 'Sequence Plan', ic: '⇅' },
-    { id: 'reports', label: 'Daily Reports', ic: '✎' },
-    { id: 'performance', label: 'Performance', ic: '◔' },
-    { id: 'admin', label: 'Admin', ic: '⚙', owner: true }
+    { id: 'dashboard', label: 'Dashboard', ic: '▦', who: 'all' },
+    { id: 'mywork', label: 'My Work', ic: '◷', who: 'staff' },
+    { id: 'tasks', label: 'Tasks', ic: '☰', who: 'all' },
+    { id: 'emergency', label: 'Emergency', ic: '⚠', who: 'all' },
+    { id: 'sequence', label: 'Sequence Plan', ic: '⇅', who: 'all' },
+    { id: 'readings', label: 'Readings', ic: '⌖', who: 'staff' },
+    { id: 'subs', label: 'Sub-contractors', ic: '⚒', who: 'staff' },
+    { id: 'approvals', label: 'Approvals', ic: '✓', who: 'staff' },
+    { id: 'reports', label: 'Daily Reports', ic: '✎', who: 'staff' },
+    { id: 'broadcast', label: 'WhatsApp', ic: '✆', who: 'plan' },
+    { id: 'performance', label: 'Performance', ic: '◔', who: 'staff' },
+    { id: 'summary', label: 'Print Summary', ic: '⎙', who: 'owner' },
+    { id: 'access', label: 'Visitor Access', ic: '⚿', who: 'owner' },
+    { id: 'admin', label: 'Admin', ic: '⚙', who: 'owner' }
   ];
-  function route() { var h = (location.hash || '#dashboard').slice(1).split('?')[0]; return NAV.some(function (n) { return n.id === h; }) ? h : 'dashboard'; }
+  function navAllowed(n) { return n.who === 'all' || (n.who === 'staff' && !isVisitor()) || (n.who === 'plan' && canPlan()) || (n.who === 'owner' && isTop()); }
+  function route() {
+    var h = (location.hash || '#dashboard').slice(1).split('?')[0];
+    var n = NAV.filter(function (x) { return x.id === h; })[0];
+    return n && navAllowed(n) ? h : 'dashboard';
+  }
   function navHtml(cur) {
     var emg = S.tasks.filter(function (t) { return t.priority === 'Emergency' && isOpen(t); }).length;
-    var mine = S.tasks.filter(function (t) { return isOpen(t) && (isOwner() || t.assignee === me().id); });
+    var mine = S.tasks.filter(function (t) { return isOpen(t) && (canPlan() || isVisitor() || t.assignee === me().id); });
     var od = mine.filter(isOverdue).length;
-    return '<nav class="nav">' + NAV.filter(function (n) { return !n.owner || isOwner(); }).map(function (n) {
+    var pend = pendingFor().length, myPend = (S.requests || []).filter(function (q) { return q.status === 'pending' && q.requested_by === me().id; }).length;
+    var vis = pendingVisitors().length;
+    return '<nav class="nav">' + NAV.filter(navAllowed).map(function (n) {
       var c = '';
       if (n.id === 'emergency' && emg) c = '<span class="count red">' + emg + '</span>';
       if (n.id === 'tasks') c = '<span class="count' + (od ? ' red' : '') + '">' + (od ? od + ' overdue' : mine.length) + '</span>';
+      if (n.id === 'approvals' && (pend || myPend)) c = '<span class="count' + (pend ? ' red' : '') + '">' + (pend || myPend) + '</span>';
+      if (n.id === 'access' && vis) c = '<span class="count red">' + vis + '</span>';
+      if (n.id === 'readings' && isTop()) { var ur = (S.readings || []).filter(function (x) { return !x.recorded; }).length; if (ur) c = '<span class="count">' + ur + ' new</span>'; }
       return '<a href="#' + n.id + '" class="' + (n.id === cur ? 'on' : '') + '"><span class="ic">' + n.ic + '</span>' + n.label + c + '</a>';
     }).join('') + '</nav>';
   }
   function render() {
     if (!S) return;
+    stopWaiting();
     var cur = route();
-    if (cur === 'admin' && !isOwner()) { location.hash = '#dashboard'; return; }
     var scrollY = window.scrollY;
-    var brand = '<div class="brand"><div class="brand-mark">RIP</div><div><div class="brand-name">Royal Infra Projects</div><div class="brand-sub">Task Planning &amp; Monitoring</div></div></div>';
+    var brand = '<div class="brand"><img class="brand-mark" src="logo.png" alt="Royal Infra Projects"><div><div class="brand-name">Royal Infra Projects</div><div class="brand-sub">Task Planning &amp; Monitoring</div></div></div>';
+    var vis = isVisitor();
     $app.innerHTML =
       '<div class="shell">' +
       '<aside class="side">' + brand + navHtml(cur) +
-      '<div class="side-foot"><div class="who">' + esc(me().name) + '</div><div class="muted small" style="color:#9fb0cc">' + esc(me().title || me().role) + '</div>' +
-      '<div class="links"><button data-act="pw">Change password</button><button data-act="logout">Log out</button></div></div></aside>' +
+      '<div class="side-foot"><div class="row" style="flex-wrap:nowrap;gap:10px"><img class="avatar" src="logo.png" alt=""><div style="min-width:0"><div class="who">' + esc(me().name) + '</div><div class="muted small" style="color:#9fb0cc">' + esc(me().title || roleName(role())) + '</div></div></div>' +
+      '<div class="links">' + (vis ? '' : '<button data-act="pw">Change password</button>') + '<button data-act="logout">Log out</button></div></div></aside>' +
       '<div class="main">' +
-      '<header class="topbar"><div class="row" style="flex-wrap:nowrap">' + brand + '<div class="tb-user">' + esc(me().name.split(' ')[0]) +
-      '<br><button data-act="pw">Password</button><button data-act="logout">Log out</button></div></div>' + navHtml(cur) + '</header>' +
-      (DEMO ? '<div class="demo-banner"><b>Demo mode:</b> data is saved only in this browser. Connect the Google Sheet backend in <code>config.js</code> to go live (see README).</div>' : '') +
+      '<header class="topbar"><div class="row" style="flex-wrap:nowrap">' + brand + '<div class="tb-user"><img class="avatar sm" src="logo.png" alt=""> ' + esc(me().name.split(' ')[0]) +
+      '<br>' + (vis ? '' : '<button data-act="pw">Password</button>') + '<button data-act="logout">Log out</button></div></div>' + navHtml(cur) + '</header>' +
+      (DEMO ? '<div class="demo-banner no-print"><b>Demo mode:</b> sample data saved only in this browser.</div>' : '') +
+      (vis ? '<div class="demo-banner no-print" style="background:var(--blue-soft);color:var(--blue);border-color:#c9daf6"><b>View-only access</b> approved by the Owner. It ends when you close this tab.</div>' : '') +
       '<div class="content" id="view"></div></div></div>';
     $$('[data-act=logout]').forEach(function (b) { b.onclick = logout; });
     $$('[data-act=pw]').forEach(function (b) { b.onclick = changePassword; });
     var v = $('#view');
-    ({ dashboard: viewDashboard, tasks: viewTasks, emergency: viewEmergency, sequence: viewSequence, reports: viewReports, performance: viewPerformance, admin: viewAdmin })[cur](v);
+    ({ dashboard: viewDashboard, mywork: viewMyWork, tasks: viewTasks, emergency: viewEmergency, sequence: viewSequence, subs: viewSubs,
+      readings: viewReadings, broadcast: viewBroadcast, approvals: viewApprovals, reports: viewReports, performance: viewPerformance, summary: viewSummary, access: viewAccess, admin: viewAdmin })[cur](v);
     if (render._last === cur) window.scrollTo(0, scrollY);
     render._last = cur;
+    updateTitle();
   }
-  function logout() { api('logout').catch(function () { }).then(localLogout); }
+  function updateTitle() {
+    var n = (S ? pendingVisitors().length + pendingFor().length : 0);
+    document.title = (n ? '(' + n + ') ' : '') + baseTitle;
+  }
+  function logout() { api('logout').catch(function () { }).then(function () { localLogout(); }); }
   function changePassword() {
     openModal({
       title: 'Change password',
@@ -307,34 +416,41 @@
       }
     });
   }
+  function requestToast(r, what) {
+    if (r.request) toast((what || 'Request') + ' sent to ' + approverNames(r.request.approver_role) + ' for approval');
+    else toast((what || 'Saved') + ' – done');
+  }
 
   /* ================= dashboard ================= */
   function viewDashboard(v) {
-    var owner = isOwner();
-    var scope = S.tasks.filter(function (t) { return owner || t.assignee === me().id; });
+    var wide = canPlan() || isVisitor();
+    var scope = S.tasks.filter(function (t) { return wide || t.assignee === me().id || supervisorOf(t) === me().id; });
     var open = scope.filter(isOpen), od = open.filter(isOverdue);
     var emg = open.filter(function (t) { return t.priority === 'Emergency'; });
     var weekAgo = now() - 7 * 864e5;
     var doneWeek = scope.filter(function (t) { return isDone(t) && ms(t.completed_at) >= weekAgo; });
-    var res = doneWeek.map(resolutionMs).filter(function (x) { return x != null; });
-    var avgRes = res.length ? res.reduce(function (a, b) { return a + b; }, 0) / res.length : null;
+    var avgRes = avg(doneWeek.map(resolutionMs).filter(function (x) { return x != null; }));
     var toVerify = scope.filter(function (t) { return t.status === 'Completed'; });
     var soon = open.filter(function (t) { return t.due_at && !isOverdue(t) && ms(t.due_at) - now() < 3 * 864e5; });
     var hour = new Date().getHours();
     var greet = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
-
     var kp = function (val, label, cls, href) { return '<div class="card kpi ' + (cls || '') + '" data-href="' + href + '"><div class="v">' + val + '</div><div class="l">' + label + '</div></div>'; };
     var h = '<div class="page-head"><div><h2>' + greet + ', ' + esc(me().name.split(' ')[0]) + '</h2><div class="sub">' +
-      (owner ? 'Company-wide overview' : 'Your tasks overview') + ' · ' + esc(df.format(new Date())) + '</div></div><div class="spacer"></div>' +
-      '<button class="btn" data-new="Emergency" style="color:var(--red)">⚠ Raise Emergency</button><button class="btn primary" data-new="">+ New Task</button></div>';
+      (wide ? 'Company-wide overview' : 'Your tasks overview') + ' · ' + esc(df.format(new Date())) + ' · ' + esc(roleName(role())) + '</div></div><div class="spacer"></div>' +
+      (isVisitor() ? '' : '<button class="btn" data-new="Emergency" style="color:var(--red)">⚠ Raise Emergency</button><button class="btn primary" data-new="">+ New Task</button>') + '</div>';
+    var pend = pendingFor(), pv = pendingVisitors();
+    if (pend.length || pv.length) {
+      h += '<div class="card card-pad attn" style="margin-bottom:16px"><div class="row"><b>Needs your decision:</b>' +
+        (pend.length ? '<a class="btn sm gold" href="#approvals">' + pend.length + ' approval request' + (pend.length > 1 ? 's' : '') + '</a>' : '') +
+        (pv.length ? '<a class="btn sm danger" href="#access">' + pv.length + ' visitor waiting</a>' : '') + '</div></div>';
+    }
     h += '<div class="kpis">' +
       kp(open.length, 'Open tasks', '', 'tasks') +
       kp(emg.length, 'Open emergencies', emg.length ? 'red' : '', 'emergency') +
       kp(od.length, 'Overdue', od.length ? 'red' : '', 'tasks?overdue') +
       kp(soon.length, 'Due in 3 days', soon.length ? 'amber' : '', 'tasks') +
       kp(doneWeek.length, 'Completed (7 days)', 'green', 'tasks?done') +
-      kp(avgRes == null ? '—' : dur(avgRes), 'Avg resolution (7d)', '', 'performance') + '</div>';
-
+      kp(avgRes == null ? '—' : dur(avgRes), 'Avg resolution (7d)', '', isVisitor() ? 'tasks?done' : 'performance') + '</div>';
     if (emg.length) {
       h += '<div class="card" style="margin-bottom:16px;border-color:#f3c0c0"><div class="card-head" style="background:var(--red-soft)"><h3 style="color:var(--red)"><span class="pulse"></span>Active emergencies</h3><a href="#emergency" class="small">Open board →</a></div>' +
         emg.map(taskLi).join('') + '</div>';
@@ -342,16 +458,16 @@
     h += '<div class="cols">';
     h += '<div class="card"><div class="card-head"><h3>Overdue &amp; due soon</h3><a href="#tasks" class="small">All tasks →</a></div>' +
       (od.concat(soon).length ? sortTasks(od.concat(soon)).slice(0, 8).map(taskLi).join('') : '<div class="empty">Nothing overdue or due in the next 3 days 👍</div>') + '</div>';
-    if (owner) {
-      h += '<div class="card"><div class="card-head"><h3>Officer workload (open tasks)</h3><a href="#performance" class="small">Performance →</a></div><div class="card-pad">' + workloadHtml() + '</div>' +
-        (toVerify.length ? '<div class="card-head" style="border-top:1px solid var(--line)"><h3>Awaiting your verification (' + toVerify.length + ')</h3></div>' + toVerify.slice(0, 5).map(taskLi).join('') : '') + '</div>';
+    if (wide) {
+      h += '<div class="card"><div class="card-head"><h3>Team workload (open tasks)</h3>' + (isVisitor() ? '' : '<a href="#mywork" class="small">Calendar →</a>') + '</div><div class="card-pad">' + workloadHtml() + '</div>' +
+        (canPlan() && toVerify.length ? '<div class="card-head" style="border-top:1px solid var(--line)"><h3>Awaiting verification (' + toVerify.length + ')</h3></div>' + toVerify.slice(0, 5).map(taskLi).join('') : '') + '</div>';
     } else {
       var notStarted = open.filter(function (t) { return t.status === 'Not Started'; });
-      h += '<div class="card"><div class="card-head"><h3>Not started yet (' + notStarted.length + ')</h3></div>' +
+      h += '<div class="card"><div class="card-head"><h3>Not started yet (' + notStarted.length + ')</h3><a href="#mywork" class="small">My Work →</a></div>' +
         (notStarted.length ? sortTasks(notStarted).slice(0, 8).map(taskLi).join('') : '<div class="empty">All your tasks are under way.</div>') + reportReminder() + '</div>';
     }
     h += '</div>';
-    h += '<div class="card"><div class="card-head"><h3>Recent activity</h3></div>' + activityHtml(S.recent.filter(function (u) { return owner || (task(u.task_id) || {}).assignee === me().id || u.user_id === me().id; }).slice(0, 12)) + '</div>';
+    h += '<div class="card"><div class="card-head"><h3>Recent activity</h3></div>' + activityHtml(S.recent.filter(function (u) { return wide || (task(u.task_id) || {}).assignee === me().id || u.user_id === me().id; }).slice(0, 12)) + '</div>';
     v.innerHTML = h;
     $$('[data-href]', v).forEach(function (el) { el.onclick = function () { applyHref(el.getAttribute('data-href')); }; });
     bindCommon(v);
@@ -359,7 +475,7 @@
   function applyHref(href) {
     var parts = href.split('?');
     if (parts[0] === 'tasks') {
-      ui.tasks = { q: '', project: '', who: isOwner() ? '' : me().id, status: parts[1] === 'done' ? 'done' : 'open', priority: '', overdue: parts[1] === 'overdue' };
+      ui.tasks = { q: '', project: '', who: (canPlan() || isVisitor()) ? '' : me().id, sub: '', status: parts[1] === 'done' ? 'done' : 'open', priority: '', overdue: parts[1] === 'overdue' };
     }
     location.hash = '#' + parts[0];
   }
@@ -369,7 +485,7 @@
       '<div class="row"><span class="chip no">Today\'s daily report is pending</span><button class="btn sm gold" data-report-new>Submit now</button></div>') + '</div>';
   }
   function workloadHtml() {
-    var users = activeUsers().filter(function (u) { return u.role === 'officer' || S.tasks.some(function (t) { return t.assignee === u.id && isOpen(t); }); });
+    var users = staff().filter(function (u) { return u.role !== 'owner' || S.tasks.some(function (t) { return t.assignee === u.id && isOpen(t); }); });
     var max = 1, rows = users.map(function (u) {
       var open = S.tasks.filter(function (t) { return t.assignee === u.id && isOpen(t); });
       var c = { od: open.filter(isOverdue).length, ip: open.filter(function (t) { return t.status === 'In Progress' && !isOverdue(t); }).length,
@@ -377,14 +493,15 @@
       max = Math.max(max, open.length);
       return { u: u, c: c, n: open.length };
     });
-    if (!rows.length) return '<div class="empty">No officers yet.</div>';
+    if (!rows.length) return '<div class="empty">No team members yet.</div>';
+    var key = function (col, l) { return '<span><i class="key" style="background:' + col + '"></i> ' + l + '</span>'; };
     return rows.map(function (r) {
       var seg = function (n, col, label) { return n ? '<i title="' + label + ': ' + n + '" style="width:' + (n / max * 100) + '%;background:' + col + '"></i>' : ''; };
       return '<div style="margin-bottom:12px"><div class="row" style="margin-bottom:4px"><b>' + esc(r.u.name) + '</b><span class="spacer"></span><span class="small muted">' + r.n + ' open' + (r.c.od ? ' · <span style="color:var(--red)">' + r.c.od + ' overdue</span>' : '') + '</span></div>' +
         '<div class="bar">' + seg(r.c.od, 'var(--red)', 'Overdue') + seg(r.c.ip, 'var(--blue)', 'In progress') + seg(r.c.oh, '#e0a33a', 'On hold') + seg(r.c.ns, '#b8c0cc', 'Not started') + '</div></div>';
-    }).join('') + '<div class="row small muted" style="gap:14px"><span><i style="display:inline-block;width:10px;height:10px;border-radius:2px;background:var(--red)"></i> Overdue</span><span><i style="display:inline-block;width:10px;height:10px;border-radius:2px;background:var(--blue)"></i> In progress</span><span><i style="display:inline-block;width:10px;height:10px;border-radius:2px;background:#e0a33a"></i> On hold</span><span><i style="display:inline-block;width:10px;height:10px;border-radius:2px;background:#b8c0cc"></i> Not started</span></div>';
+    }).join('') + '<div class="row small muted" style="gap:14px">' + key('var(--red)', 'Overdue') + key('var(--blue)', 'In progress') + key('#e0a33a', 'On hold') + key('#b8c0cc', 'Not started') + '</div>';
   }
-  var KIND = { created: 'created the task', update: 'posted an update', start: 'started work', hold: 'put on hold', complete: 'marked completed', verify: 'verified', reopen: 'reopened', cancel: 'cancelled', ack: 'acknowledged', revised: 'revised the plan' };
+  var KIND = { created: 'created the task', update: 'posted an update', start: 'started work', hold: 'put on hold', complete: 'marked completed', verify: 'verified', reopen: 'reopened', cancel: 'cancelled', ack: 'acknowledged', revised: 'revised the plan', request: 'requested a change', rejected: 'rejected a change request' };
   function activityHtml(list) {
     if (!list.length) return '<div class="empty">No activity yet.</div>';
     return list.map(function (u) {
@@ -398,7 +515,7 @@
   function taskLi(t) {
     var od = isOverdue(t);
     return '<div class="li" data-task="' + esc(t.id) + '"><div class="grow"><div><span class="code">' + esc(t.code) + '</span> <b>' + esc(t.title) + '</b></div>' +
-      '<div class="small muted">' + esc(pname(t.project_id)) + ' · ' + esc(uname(t.assignee)) + '</div></div>' +
+      '<div class="small muted">' + esc(pname(t.project_id)) + ' · ' + esc(uname(t.assignee)) + (t.subcontractor_id ? ' · ⚒ ' + esc(subname(t.subcontractor_id)) : '') + '</div></div>' +
       '<div class="right"><div>' + statusBadge(t.status) + '</div><div class="small ' + (od ? '' : 'muted') + '" style="' + (od ? 'color:var(--red);font-weight:600' : '') + '">' +
       (t.due_at ? (od ? 'Overdue ' + rel(t.due_at).replace(' ago', '') : (isOpen(t) ? 'Due ' + rel(t.due_at) : fmtD(t.completed_at || t.due_at))) : 'No target') + '</div></div></div>';
   }
@@ -408,27 +525,117 @@
     $$('[data-report-new]', root).forEach(function (b) { b.onclick = function () { reportForm(null); }; });
   }
 
+  /* ================= My Work & calendar ================= */
+  function buckets(list) {
+    var t0 = dayStart(now()), tEnd = t0 + 864e5, wEnd = tEnd + 7 * 864e5;
+    var b = { overdue: [], today: [], upcoming: [], later: [], nodate: [] };
+    list.filter(isOpen).forEach(function (t) {
+      var due = ms(t.due_at), st = ms(t.planned_start);
+      if (isOverdue(t)) b.overdue.push(t);
+      else if ((!isNaN(due) && due < tEnd) || t.status === 'In Progress' || (!isNaN(st) && st < tEnd)) b.today.push(t);
+      else if (!isNaN(due) && due < wEnd) b.upcoming.push(t);
+      else if (!isNaN(due)) b.later.push(t);
+      else b.nodate.push(t);
+    });
+    for (var k in b) b[k] = sortTasks(b[k]);
+    return b;
+  }
+  function viewMyWork(v) {
+    var w = ui.work, plan = canPlan();
+    var who = plan ? (w.who || me().id) : me().id;
+    var people = staff();
+    var h = '<div class="page-head"><div><h2>' + (who === 'all' ? 'Team Work &amp; Calendar' : (who === me().id ? 'My Work' : esc(uname(who)) + ' – Work')) + '</h2><div class="sub">Today, upcoming workload and 2-week calendar' + (plan ? ' · you can view everyone' : ' · only your own work is shown') + '</div></div><div class="spacer"></div>' +
+      (plan && who !== 'all' ? '<button class="btn green" id="wkWa">✆ Send plan</button>' : '') + (plan ? '<select id="ww" style="width:auto;min-width:200px">' + opts([{ v: 'all', l: 'Everyone (team calendar)' }].concat(people.map(function (u) { return { v: u.id, l: u.name + (u.id === me().id ? ' (me)' : '') }; })), who) + '</select>' : '') +
+      (isVisitor() ? '' : '<button class="btn primary" data-new="">+ New Task</button>') + '</div>';
+    if (who === 'all') {
+      h += '<div class="card" style="margin-bottom:16px"><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Person</th><th>Role</th><th class="num">Overdue</th><th class="num">Today</th><th class="num">Next 7 days</th><th class="num">Later</th><th class="num">In progress</th><th></th></tr></thead><tbody>' +
+        people.map(function (u) {
+          var b = buckets(S.tasks.filter(function (t) { return t.assignee === u.id; }));
+          var ip = S.tasks.filter(function (t) { return t.assignee === u.id && t.status === 'In Progress'; }).length;
+          return '<tr><td><b>' + esc(u.name) + '</b></td><td class="small muted">' + esc(roleName(u.role)) + '</td><td class="num"' + (b.overdue.length ? ' style="color:var(--red);font-weight:700"' : '') + '>' + b.overdue.length + '</td><td class="num">' + b.today.length + '</td><td class="num">' + b.upcoming.length + '</td><td class="num">' + (b.later.length + b.nodate.length) + '</td><td class="num">' + ip + '</td><td class="right"><button class="btn sm" data-who="' + esc(u.id) + '">Open</button></td></tr>';
+        }).join('') + '</tbody></table></div></div>';
+      h += calendarCard(people);
+    } else {
+      var mine = S.tasks.filter(function (t) { return t.assignee === who; });
+      var b = buckets(mine);
+      var supervised = sortTasks(S.tasks.filter(function (t) { return isOpen(t) && t.assignee !== who && supervisorOf(t) === who; }));
+      var doneWeek = mine.filter(function (t) { return isDone(t) && ms(t.completed_at) >= now() - 7 * 864e5; }).length;
+      var kp = function (val, label, cls) { return '<div class="card kpi ' + (cls || '') + '" style="cursor:default"><div class="v">' + val + '</div><div class="l">' + label + '</div></div>'; };
+      h += '<div class="kpis">' + kp(b.overdue.length, 'Overdue', b.overdue.length ? 'red' : '') + kp(b.today.length, 'Today', b.today.length ? 'amber' : '') +
+        kp(b.upcoming.length, 'Next 7 days') + kp(b.later.length + b.nodate.length, 'Later / no date') +
+        kp(mine.filter(function (t) { return t.status === 'In Progress'; }).length, 'In progress') + kp(doneWeek, 'Done (7 days)', 'green') + '</div>';
+      var sec = function (title, list, cls) { return '<div class="card" style="margin-bottom:16px"><div class="card-head"' + (cls ? ' style="background:' + cls + '"' : '') + '><h3>' + title + ' (' + list.length + ')</h3></div>' + (list.length ? list.map(taskLi).join('') : '<div class="empty">Nothing here.</div>') + '</div>'; };
+      h += '<div class="cols"><div>' + (b.overdue.length ? sec('⚠ Overdue', b.overdue, 'var(--red-soft)') : '') + sec('Today', b.today, 'var(--gold-soft)') + '</div><div>' +
+        sec('Upcoming – next 7 days', b.upcoming) + (b.later.length ? sec('Later', b.later) : '') + (b.nodate.length ? sec('No target date', b.nodate) : '') + '</div></div>';
+      if (supervised.length) h += sec('⚒ Sub-contractor work I supervise', supervised);
+      if (who === me().id && !isTop()) h += '<div class="card" style="margin-bottom:16px">' + reportReminder() + '</div>';
+      h += calendarCard([user(who)]);
+    }
+    v.innerHTML = h;
+    if ($('#ww')) $('#ww').onchange = function () { ui.work.who = this.value; viewMyWork(v); };
+    if ($('#wkWa')) $('#wkWa').onclick = function () { openShare({ title: '✆ Send work plan · ' + uname(who), text: workMsg(who), suggest: ['u:' + who] }); };
+    $$('[data-who]', v).forEach(function (b2) { b2.onclick = function () { ui.work.who = b2.getAttribute('data-who'); viewMyWork(v); window.scrollTo(0, 0); }; });
+    $$('[data-cal]', v).forEach(function (b2) { b2.onclick = function () { var d = +b2.getAttribute('data-cal'); ui.work.calStart = d === 0 ? 0 : ui.work.calStart + d; viewMyWork(v); }; });
+    bindCommon(v);
+  }
+  function calendarCard(people) {
+    var days = 14, start = dayStart(now()) + ui.work.calStart * 864e5, today = dayStart(now());
+    var cols = 'grid-template-columns:150px repeat(' + days + ', minmax(92px, 1fr))';
+    var h = '<div class="card"><div class="card-head"><h3>Calendar · ' + esc(dfs.format(new Date(start))) + ' – ' + esc(dfs.format(new Date(start + (days - 1) * 864e5))) + '</h3>' +
+      '<button class="btn sm" data-cal="-7">◀ Week</button><button class="btn sm" data-cal="0">Today</button><button class="btn sm" data-cal="7">Week ▶</button></div>';
+    h += '<div class="tbl-wrap"><div class="cal" style="' + cols + '"><div class="cal-h cal-name"></div>';
+    for (var i = 0; i < days; i++) {
+      var d = start + i * 864e5, dt = new Date(d);
+      h += '<div class="cal-h' + (d === today ? ' is-today' : '') + (dt.getDay() === 0 ? ' is-sun' : '') + '"><div>' + esc(wdf.format(dt)) + '</div><b>' + esc(dfs.format(dt)) + '</b></div>';
+    }
+    people.forEach(function (p) {
+      if (!p) return;
+      var list = S.tasks.filter(function (t) { return t.assignee === p.id && t.status !== 'Cancelled'; });
+      h += '<div class="cal-name"><b>' + esc(p.name) + '</b><div class="small muted">' + list.filter(isOpen).length + ' open</div></div>';
+      for (var j = 0; j < days; j++) {
+        var day = start + j * 864e5;
+        var items = list.filter(function (t) {
+          if (isOverdue(t) && day === today) return true;
+          var s0 = ms(t.planned_start), e0 = ms(t.due_at);
+          if (isNaN(s0) && isNaN(e0)) return false;
+          if (isNaN(s0)) s0 = e0; if (isNaN(e0)) e0 = s0; if (s0 > e0) s0 = e0;
+          return dayStart(s0) <= day && day <= dayStart(e0);
+        });
+        h += '<div class="cal-c' + (day === today ? ' is-today' : '') + (new Date(day).getDay() === 0 ? ' is-sun' : '') + '">' + items.slice(0, 4).map(function (t) {
+          var cls = isDone(t) ? 'done' : isOverdue(t) ? 'od' : t.priority === 'Emergency' ? 'emg' : t.status === 'In Progress' ? 'ip' : 'ns';
+          var due = t.due_at && dayStart(ms(t.due_at)) === day;
+          return '<div class="chipx ' + cls + '" data-task="' + esc(t.id) + '" title="' + esc(t.code + ' ' + t.title + ' · ' + t.status + (t.due_at ? ' · target ' + fmtDT(t.due_at) : '')) + '">' + (due ? '◆ ' : '') + esc(t.title) + '</div>';
+        }).join('') + (items.length > 4 ? '<div class="small muted">+' + (items.length - 4) + ' more</div>' : '') + '</div>';
+      }
+    });
+    h += '</div></div><div class="card-pad small muted row" style="gap:14px"><span><i class="key" style="background:var(--blue)"></i> In progress</span><span><i class="key" style="background:#b8c0cc"></i> Planned</span><span><i class="key" style="background:var(--red)"></i> Overdue / emergency</span><span><i class="key" style="background:var(--green)"></i> Done</span><span>◆ = target date</span></div></div>';
+    return h;
+  }
+
   /* ================= tasks ================= */
   function viewTasks(v) {
     var f = ui.tasks;
     var list = S.tasks.filter(function (t) {
       if (f.project && t.project_id !== f.project) return false;
       if (f.who && t.assignee !== f.who) return false;
+      if (f.sub && t.subcontractor_id !== f.sub) return false;
       if (f.priority && t.priority !== f.priority) return false;
       if (f.status === 'open' && !isOpen(t)) return false;
       if (f.status === 'done' && !isDone(t)) return false;
       if (f.status && ['open', 'done', 'all'].indexOf(f.status) < 0 && t.status !== f.status) return false;
       if (f.overdue && !isOverdue(t)) return false;
-      if (f.q) { var q = f.q.toLowerCase(); if ((t.code + ' ' + t.title + ' ' + t.description + ' ' + t.category).toLowerCase().indexOf(q) < 0) return false; }
+      if (f.q) { var q = f.q.toLowerCase(); if ((t.code + ' ' + t.title + ' ' + t.description + ' ' + t.category + ' ' + subname(t.subcontractor_id)).toLowerCase().indexOf(q) < 0) return false; }
       return true;
     });
     list = sortTasks(list);
-    var h = '<div class="page-head"><div><h2>Tasks</h2><div class="sub">' + list.length + ' shown · tap a task to view details, update status or see history</div></div><div class="spacer"></div>' +
-      (isOwner() ? '<button class="btn" id="csvTasks">⇩ Export CSV</button>' : '') + '<button class="btn primary" data-new="">+ New Task</button></div>';
-    h += '<div class="card"><div class="filters">' +
+    var subs = S.subcontractors.filter(function (x) { return x.status === 'approved'; });
+    var h = '<div class="page-head"><div><h2>Tasks</h2><div class="sub">' + list.length + ' shown · tap a task to view details' + (isVisitor() ? '' : ', update status or see history') + '</div></div><div class="spacer"></div>' +
+      (canPlan() ? '<button class="btn" id="csvTasks">⇩ Export CSV</button>' : '') + (isVisitor() ? '' : '<button class="btn primary" data-new="">+ New Task</button>') + '</div>';
+    h += '<div class="card"><div class="filters" style="grid-template-columns:2fr repeat(' + (subs.length ? 5 : 4) + ', 1fr) auto">' +
       '<input class="search" type="search" id="fq" placeholder="Search code, title, description…" value="' + esc(f.q) + '">' +
       '<select id="fp">' + opts(S.projects.map(function (p) { return { v: p.id, l: p.name }; }), f.project, 'All sites') + '</select>' +
-      '<select id="fw">' + opts(S.users.map(function (u) { return { v: u.id, l: u.name }; }), f.who, 'All officers') + '</select>' +
+      '<select id="fw">' + opts(staff().map(function (u) { return { v: u.id, l: u.name }; }), f.who, 'All officers') + '</select>' +
+      (subs.length ? '<select id="fsub">' + opts(subs.map(function (x) { return { v: x.id, l: x.name }; }), f.sub, 'All sub-contractors') + '</select>' : '') +
       '<select id="fs">' + opts([{ v: 'open', l: 'Open (active)' }, { v: 'done', l: 'Completed + Verified' }, { v: 'all', l: 'All statuses' }].concat(Core.STATUSES.map(function (s) { return { v: s, l: s }; })), f.status) + '</select>' +
       '<select id="fr">' + opts(Core.PRIORITIES, f.priority, 'All priorities') + '</select>' +
       '<label class="chk"><input type="checkbox" id="fo"' + (f.overdue ? ' checked' : '') + '> Overdue only</label></div>';
@@ -438,7 +645,8 @@
       return '<div class="tl-row' + (t.priority === 'Emergency' && isOpen(t) ? ' emg' : '') + (od ? ' od' : '') + '" data-task="' + esc(t.id) + '">' +
         '<div class="c-code code">' + esc(t.code) + '</div>' +
         '<div class="c-title" style="min-width:0"><div class="tl-title">' + esc(t.title) + '</div><div class="tl-meta">' + esc(pname(t.project_id)) + ' · #' + t.seq + ' · ' + esc(t.category) +
-        (t.revision ? ' · R' + t.revision : '') + (dep && !isDone(dep) && isOpen(t) ? ' · <span style="color:var(--amber)">waits on ' + esc(dep.code) + '</span>' : '') + '</div></div>' +
+        (t.subcontractor_id ? ' · ⚒ ' + esc(subname(t.subcontractor_id)) : '') + (t.revision ? ' · R' + t.revision : '') +
+        (dep && !isDone(dep) && isOpen(t) ? ' · <span style="color:var(--amber)">waits on ' + esc(dep.code) + '</span>' : '') + '</div></div>' +
         '<div class="c-who">' + esc(uname(t.assignee)) + '</div>' +
         '<div class="c-pr">' + prBadge(t.priority) + '</div>' +
         '<div class="c-st">' + statusBadge(t.status) + '<div class="prog' + (isDone(t) ? ' done' : '') + '"><i style="width:' + t.progress + '%"></i></div></div>' +
@@ -447,11 +655,11 @@
     h += '</div>';
     v.innerHTML = h;
     var upd = function () {
-      ui.tasks = { q: $('#fq').value, project: $('#fp').value, who: $('#fw').value, status: $('#fs').value, priority: $('#fr').value, overdue: $('#fo').checked };
-      viewTasks(v); var q = $('#fq'); if (document.activeElement !== q && ui.tasks.q && upd.fromSearch) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
+      ui.tasks = { q: $('#fq').value, project: $('#fp').value, who: $('#fw').value, sub: $('#fsub') ? $('#fsub').value : '', status: $('#fs').value, priority: $('#fr').value, overdue: $('#fo').checked };
+      viewTasks(v);
     };
-    $('#fq').oninput = function () { clearTimeout(upd._t); upd._t = setTimeout(function () { upd.fromSearch = true; upd(); upd.fromSearch = false; }, 250); };
-    ['#fp', '#fw', '#fs', '#fr', '#fo'].forEach(function (s) { $(s).onchange = upd; });
+    $('#fq').oninput = function () { clearTimeout(upd._t); upd._t = setTimeout(function () { upd(); var q = $('#fq'); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }, 300); };
+    ['#fp', '#fw', '#fsub', '#fs', '#fr', '#fo'].forEach(function (s) { if ($(s)) $(s).onchange = upd; });
     if ($('#csvTasks')) $('#csvTasks').onclick = function () { exportTasks(list); };
     bindCommon(v);
   }
@@ -459,49 +667,73 @@
   function taskForm(t, preset) {
     var isNew = !t; t = t || {};
     preset = preset || {};
-    var owner = isOwner();
+    var plan = canPlan(), planner = isPlanner(), exec = isExecutor();
     var projects = activeProjects();
-    var pid = t.project_id || preset.project_id || (ui.tasks.project) || (projects[projects.length - 1] || {}).id;
-    var assignees = owner ? activeUsers() : [me()];
+    var pid = t.project_id || preset.project_id || ui.tasks.project || (projects[projects.length - 1] || {}).id;
+    var assignees = exec ? [user(me().id)] : staff();
+    var subs = approvedSubs();
     var depOptions = function (projectId) {
       return opts(S.tasks.filter(function (x) { return x.project_id === projectId && x.id !== t.id && x.status !== 'Cancelled'; })
         .sort(function (a, b) { return a.seq - b.seq; }).map(function (x) { return { v: x.id, l: '#' + x.seq + ' ' + x.code + ' – ' + x.title }; }), t.depends_on, '— none —');
     };
     var pri = t.priority || preset.priority || 'Normal';
+    var note = '';
+    if (!plan) {
+      if (pri === 'Emergency' && isNew) note = 'Emergencies are raised immediately – no approval needed.';
+      else if (planner) note = isNew ? 'New tasks are sent to <b>' + esc(approverNames('owner')) + '</b> for approval (to <b>' + esc(approverNames('manager')) + '</b> if a sub-contractor does the work).' :
+        'Your changes are sent to <b>' + esc(approverNames('owner')) + '</b> for approval (<b>' + esc(approverNames('manager')) + '</b> for sub-contractor work) before they apply.';
+      else if (exec) note = 'New work is sent to <b>' + esc(approverNames('manager')) + '</b> for approval. Emergencies are raised immediately.';
+    }
+    var projList = projects.slice(); if (t.project_id && project(t.project_id) && !project(t.project_id).active) projList.push(project(t.project_id));
+    var curSub = t.subcontractor_id || preset.subcontractor_id || '';
+    if (curSub && !subs.some(function (x) { return x.id === curSub; }) && sub(curSub)) subs = subs.concat([sub(curSub)]);
     openModal({
-      title: isNew ? (pri === 'Emergency' ? '⚠ Raise Emergency' : 'New Task') : 'Edit ' + esc(t.code),
+      title: isNew ? (pri === 'Emergency' ? '⚠ Raise Emergency' : 'New Task') : (plan ? 'Edit ' : 'Propose change to ') + esc(t.code),
       body:
         (pri === 'Emergency' && isNew ? '<div class="err">Emergency tasks are pinned on top of everyone\'s dashboard until resolved.</div>' : '') +
-        (!owner ? '<div class="note-box">As a Responsible Officer you can raise tasks/issues for yourself. Owners can re-plan or reassign them.</div>' : '') +
-        '<label class="f"><span class="req">Task / issue title</span><input type="text" name="title" maxlength="160" value="' + esc(t.title) + '" placeholder="e.g. Shuttering for slab S2"></label>' +
-        '<div class="grid2"><label class="f"><span class="req">Site / Project</span><select name="project_id" id="tfProject">' + opts(projects.concat(t.project_id && !project(t.project_id).active ? [project(t.project_id)] : []).map(function (p) { return { v: p.id, l: p.name }; }), pid) + '</select></label>' +
+        (note ? '<div class="note-box">' + note + '</div>' : '') +
+        '<label class="f"><span class="req">Task / issue title</span><input type="text" name="title" maxlength="160" value="' + esc(t.title) + '" placeholder="e.g. Stringing of 11kV line span 4–9"></label>' +
+        '<div class="grid2"><label class="f"><span class="req">Site / Project</span><select name="project_id" id="tfProject">' + opts(projList.map(function (p) { return { v: p.id, l: p.name }; }), pid) + '</select></label>' +
         '<label class="f"><span>Category</span><select name="category">' + opts(Core.CATEGORIES, t.category || 'Site Work') + '</select></label></div>' +
-        '<div class="grid2"><label class="f"><span class="req">Responsible officer</span><select name="assignee">' + opts(assignees.map(function (u) { return { v: u.id, l: u.name + ' (' + (u.title || u.role) + ')' }; }), t.assignee || (owner ? '' : me().id), owner ? 'Select…' : null) + '</select></label>' +
-        '<label class="f"><span>Priority</span><select name="priority">' + opts(Core.PRIORITIES, pri) + '</select></label></div>' +
+        '<div class="grid2"><label class="f"><span class="req">Responsible officer</span><select name="assignee" id="tfAssignee">' + opts(assignees.map(function (u) { return { v: u.id, l: u.name + ' (' + roleName(u.role) + ')' }; }), t.assignee || preset.assignee || (exec ? me().id : ''), exec ? null : 'Select…') + '</select></label>' +
+        '<label class="f"><span>Sub-contractor (executes the work)</span><select name="subcontractor_id" id="tfSub">' + opts(subs.map(function (x) { return { v: x.id, l: x.name + (x.trade ? ' – ' + x.trade : '') }; }), curSub, '— own team —') + '</select></label></div>' +
+        '<div class="grid2"><label class="f"><span>Priority</span><select name="priority">' + opts(Core.PRIORITIES, pri) + '</select></label>' +
+        '<label class="f"><span>Depends on (previous step)</span><select name="depends_on" id="tfDep">' + depOptions(pid) + '</select></label></div>' +
         '<div class="grid2"><label class="f"><span>Planned start</span><input type="datetime-local" name="planned_start" value="' + esc(toLocalInput(t.planned_start)) + '"></label>' +
         '<label class="f"><span>Target completion</span><input type="datetime-local" name="due_at" value="' + esc(toLocalInput(t.due_at || (isNew && pri === 'Emergency' ? new Date(now() + 4 * 3600e3).toISOString() : ''))) + '"></label></div>' +
-        '<label class="f"><span>Depends on (previous step in sequence)</span><select name="depends_on" id="tfDep">' + depOptions(pid) + '</select></label>' +
         '<label class="f"><span>Description / instructions</span><textarea name="description" rows="4">' + esc(t.description) + '</textarea></label>' +
         (!isNew ? '<label class="f"><span>Reason for revision <span class="muted">(required if target date, start date, officer or priority changes)</span></span><input type="text" name="reason" placeholder="e.g. Material delayed by supplier"></label>' : ''),
-      submit: isNew ? (pri === 'Emergency' ? 'Raise Emergency' : 'Create Task') : 'Save changes',
-      onOpen: function (m) { $('#tfProject', m.el).onchange = function () { $('#tfDep', m.el).innerHTML = depOptions(this.value); }; },
+      submit: isNew ? (pri === 'Emergency' ? 'Raise Emergency' : (plan ? 'Create Task' : 'Send for approval')) : (plan ? 'Save changes' : 'Send for approval'),
+      onOpen: function (m) {
+        $('#tfProject', m.el).onchange = function () { $('#tfDep', m.el).innerHTML = depOptions(this.value); };
+        $('#tfSub', m.el).onchange = function () { var x = sub(this.value), a = $('#tfAssignee', m.el); if (x && !exec && !a.value) a.value = x.supervisor; };
+      },
       onSubmit: function (d) {
         if (!isNew) d.id = t.id;
-        return api('saveTask', d).then(function (r) { toast(isNew ? 'Task ' + r.task.code + ' created' : 'Task updated'); if (!isNew) setTimeout(function () { openTask(t.id); }, 0); });
+        return api('saveTask', d).then(function (r) {
+          if (r.request) requestToast(r, isNew ? 'New task' : 'Change');
+          else toast(isNew ? 'Task ' + r.task.code + ' created' : 'Task updated');
+          if (!isNew) setTimeout(function () { openTask(t.id); }, 0);
+          if (isNew && r.task && canPlan()) setTimeout(function () { openShare(taskShare(task(r.task.id) || r.task, 'New task')); }, 80);
+        });
       }
     });
   }
 
   function openTask(id) {
     var t = task(id); if (!t) return toast('Task not found', true);
-    var owner = isOwner(), act = canAct(t);
+    var plan = canPlan(), act = canAct(t), vis = isVisitor();
     var dep = t.depends_on ? task(t.depends_on) : null;
     var nexts = S.tasks.filter(function (x) { return x.depends_on === t.id; });
+    var sc = t.subcontractor_id ? sub(t.subcontractor_id) : null;
+    var pend = (S.requests || []).filter(function (q) { return q.task_id === t.id && q.status === 'pending'; });
     var info = function (k, v) { return '<div><div class="k">' + k + '</div><div class="v">' + v + '</div></div>'; };
     var b = '<div class="row" style="margin-bottom:12px">' + statusBadge(t.status) + prBadge(t.priority) + (isOverdue(t) ? '<span class="b b-od">Overdue</span>' : '') +
       (t.revision ? '<span class="b b-role">Revision R' + t.revision + '</span>' : '') + '</div>';
+    if (pend.length) b += '<div class="note-box">⏳ ' + pend.length + ' change request' + (pend.length > 1 ? 's' : '') + ' waiting for approval by ' + esc(approverNames(pend[0].approver_role)) + '. <a href="#approvals">View</a></div>';
     b += '<div class="info-grid">' +
       info('Site / Project', esc(pname(t.project_id))) + info('Responsible', esc(uname(t.assignee))) + info('Category', esc(t.category)) +
+      (sc ? info('Sub-contractor', '⚒ ' + esc(sc.name) + '<div class="small muted">supervised by ' + esc(uname(sc.supervisor)) + '</div>') : '') +
       info('Sequence', '#' + t.seq) + info('Planned start', fmtDT(t.planned_start)) + info('Target', fmtDT(t.due_at) + (isOpen(t) && t.due_at ? '<div class="small muted">' + rel(t.due_at) + '</div>' : '')) +
       info('Assigned', fmtDT(t.assigned_at) + '<div class="small muted">by ' + esc(uname(t.created_by)) + '</div>') +
       info('Acknowledged', t.acknowledged_at ? fmtDT(t.acknowledged_at) + '<div class="small muted">response ' + dur(responseMs(t)) + '</div>' : '<span style="color:var(--amber)">Not yet</span>') +
@@ -523,13 +755,15 @@
     if (act && (t.status === 'Not Started' || t.status === 'On Hold')) A.push('<button type="button" class="btn primary" data-op="start">▶ ' + (t.status === 'On Hold' ? 'Resume' : 'Start work') + '</button>');
     if (act && (t.status === 'In Progress' || t.status === 'Not Started')) A.push('<button type="button" class="btn" data-op="hold">❚❚ Hold</button>');
     if (act && isOpen(t)) A.push('<button type="button" class="btn green" data-op="complete">✔ Mark complete</button>');
-    if (owner && t.status === 'Completed') A.push('<button type="button" class="btn green" data-op="verify">★ Verify &amp; close</button>');
-    if (owner && !isOpen(t)) A.push('<button type="button" class="btn" data-op="reopen">↺ Reopen</button>');
-    if (owner) A.push('<button type="button" class="btn" data-edit>✎ Edit / revise</button>');
-    if (owner && isOpen(t)) A.push('<button type="button" class="btn ghost-danger" data-op="cancel">Cancel task</button>');
-    A.push('<a class="btn" target="_blank" rel="noopener" href="https://wa.me/?text=' + encodeURIComponent(waText(t)) + '">Share on WhatsApp</a>');
-    if (owner) A.push('<button type="button" class="btn ghost-danger" data-del>Delete</button>');
-    b += '<div class="actions">' + A.join('') + '</div>';
+    if (plan && t.status === 'Completed') A.push('<button type="button" class="btn green" data-op="verify">★ Verify &amp; close</button>');
+    if (plan && !isOpen(t)) A.push('<button type="button" class="btn" data-op="reopen">↺ Reopen</button>');
+    if (plan) A.push('<button type="button" class="btn" data-edit>✎ Edit / revise</button>');
+    else if (isPlanner()) A.push('<button type="button" class="btn" data-edit>✎ Propose change</button>');
+    if (plan && isOpen(t)) A.push('<button type="button" class="btn ghost-danger" data-op="cancel">Cancel task</button>');
+    if (plan) A.push('<button type="button" class="btn green" data-wa>✆ Send on WhatsApp</button>');
+    else if (!vis) A.push('<a class="btn" target="_blank" rel="noopener" href="https://wa.me/?text=' + encodeURIComponent(waText(t)) + '">Share on WhatsApp</a>');
+    if (isTop()) A.push('<button type="button" class="btn ghost-danger" data-del>Delete</button>');
+    if (A.length) b += '<div class="actions">' + A.join('') + '</div>';
 
     if (act && isOpen(t)) {
       b += '<div class="section-t">Add progress update</div><div class="card card-pad" style="box-shadow:none">' +
@@ -543,6 +777,7 @@
     var reopen = function () { m.close(); render(); openTask(t.id); };
     $$('[data-goto]', m.el).forEach(function (a) { a.onclick = function (e) { e.preventDefault(); m.close(); openTask(a.getAttribute('data-goto')); }; });
     if ($('[data-edit]', m.el)) $('[data-edit]', m.el).onclick = function () { m.close(); taskForm(t); };
+    if ($('[data-wa]', m.el)) $('[data-wa]', m.el).onclick = function () { openShare(taskShare(t)); };
     if ($('[data-del]', m.el)) $('[data-del]', m.el).onclick = function () {
       if (!confirm('Permanently delete ' + t.code + ' "' + t.title + '" and its history? This cannot be undone. (Tip: use "Cancel task" to keep a record.)')) return;
       api('deleteTask', { id: t.id }).then(function () { m.close(); render(); toast('Task deleted'); }).catch(function (e) { toast(e.message, true); });
@@ -551,13 +786,12 @@
       btn.onclick = function () {
         var op = btn.getAttribute('data-op');
         var prompts = { hold: ['Put on hold', 'Reason for hold', true, 'Put on hold'], complete: ['Mark complete', 'Resolution / work done', true, 'Mark complete', 'green'],
-          reopen: ['Reopen task', 'Reason for reopening', true, 'Reopen'], cancel: ['Cancel task', 'Reason for cancelling', true, 'Cancel task', 'danger'],
-          start: ['Start work', 'Note (optional)', false, 'Start'], verify: ['Verify & close', 'Remarks (optional)', false, 'Verify', 'green'] };
+          reopen: ['Reopen task', 'Reason for reopening', true, 'Reopen'], cancel: ['Cancel task', 'Reason for cancelling', true, 'Cancel task', 'danger'] };
         var go = function (note) {
           if (note === null) return;
           api('taskAction', { id: t.id, op: op, note: note || '' }).then(function () { toast('Task updated'); reopen(); }).catch(function (e) { toast(e.message, true); });
         };
-        if (prompts[op] && op !== 'start' && op !== 'verify') promptNote.apply(null, prompts[op]).then(go); else go('');
+        if (prompts[op]) promptNote.apply(null, prompts[op]).then(go); else go('');
       };
     });
     if ($('#upSend', m.el)) {
@@ -572,39 +806,39 @@
     }
     api('history', { id: t.id }, true).then(function (r) {
       var el = $('#hist', m.el); if (!el) return;
-      var items = r.history.updates.map(function (u) { return { at: u.at, cls: ['complete', 'verify', 'start'].indexOf(u.kind) >= 0 ? 'st' : '', h: esc(uname(u.user_id)) + ' ' + esc(KIND[u.kind] || u.kind) + (u.to_status && u.from_status ? ' (' + esc(u.from_status) + ' → ' + esc(u.to_status) + ')' : '') + (u.kind === 'update' ? ' · ' + esc(u.progress) + '%' : ''), b: u.note }; })
-        .concat(r.history.revisions.map(function (x) { return { at: x.at, cls: 'rev', h: 'R' + esc(x.rev_no) + ' · ' + esc(uname(x.user_id)) + ' revised <b>' + esc(x.field) + '</b>', b: revVal(x.field, x.old_value) + '  →  ' + revVal(x.field, x.new_value) + (x.reason ? '\nReason: ' + x.reason : '') }; }))
-        .sort(function (a, b) { return a.at < b.at ? 1 : a.at > b.at ? -1 : (a.cls === 'rev' ? -1 : 1); });
       el.className = '';
-      el.innerHTML = items.length ? '<ul class="timeline">' + items.map(function (i) { return '<li class="' + i.cls + '"><div class="t-h">' + fmtDT(i.at) + ' · ' + i.h + '</div>' + (i.b ? '<div class="t-b">' + esc(i.b) + '</div>' : '') + '</li>'; }).join('') + '</ul>' : '<div class="muted">No history.</div>';
+      el.innerHTML = historyHtml(r.history.updates, r.history.revisions);
     }).catch(function (e) { var el = $('#hist', m.el); if (el) el.textContent = e.message; });
+  }
+  function historyHtml(updates, revisions) {
+    var items = updates.map(function (u) { return { at: u.at, cls: ['complete', 'verify', 'start'].indexOf(u.kind) >= 0 ? 'st' : '', h: esc(uname(u.user_id)) + ' ' + esc(KIND[u.kind] || u.kind) + (u.to_status && u.from_status ? ' (' + esc(u.from_status) + ' → ' + esc(u.to_status) + ')' : '') + (u.kind === 'update' ? ' · ' + esc(u.progress) + '%' : ''), b: u.note }; })
+      .concat(revisions.map(function (x) { return { at: x.at, cls: 'rev', h: 'R' + esc(x.rev_no) + ' · ' + esc(uname(x.user_id)) + ' revised <b>' + esc(x.field) + '</b>' + (x.approved_by ? ' · approved by ' + esc(uname(x.approved_by)) : ''), b: revVal(x.field, x.old_value) + '  →  ' + revVal(x.field, x.new_value) + (x.reason ? '\nReason: ' + x.reason : '') }; }))
+      .sort(function (a, b) { return a.at < b.at ? 1 : a.at > b.at ? -1 : (a.cls === 'rev' ? -1 : 1); });
+    return items.length ? '<ul class="timeline">' + items.map(function (i) { return '<li class="' + i.cls + '"><div class="t-h">' + fmtDT(i.at) + ' · ' + i.h + '</div>' + (i.b ? '<div class="t-b">' + esc(i.b) + '</div>' : '') + '</li>'; }).join('') + '</ul>' : '<div class="muted">No history.</div>';
   }
   function revVal(field, v) {
     if (!v) return '(blank)';
     if (/date|start/i.test(field)) return fmtDT(v);
     if (field === 'Responsible officer') return uname(v);
     if (field === 'Site') return pname(v);
+    if (field === 'Sub-contractor') return subname(v) || v;
     if (field === 'Depends on') { var t = task(v); return t ? t.code : v; }
     if (field === 'Sequence') return '#' + v;
     return v;
   }
-  function waText(t) {
-    return '*' + t.code + ': ' + t.title + '*\nSite: ' + pname(t.project_id) + '\nResponsible: ' + uname(t.assignee) + '\nPriority: ' + t.priority +
-      '\nStatus: ' + t.status + ' (' + t.progress + '%)' + (t.due_at ? '\nTarget: ' + fmtDT(t.due_at) : '') + (t.description ? '\n\n' + t.description : '') + '\n\n– Royal Infra Projects Task Monitor';
-  }
+  function waText(t) { return taskMsg(t); }
 
   /* ================= emergency ================= */
   function viewEmergency(v) {
     var em = S.tasks.filter(function (t) { return t.priority === 'Emergency'; });
     var open = sortTasks(em.filter(isOpen)), closed = em.filter(function (t) { return !isOpen(t); }).sort(function (a, b) { return a.completed_at < b.completed_at ? 1 : -1; });
-    var h = '<div class="page-head"><div><h2>Emergency Board</h2><div class="sub">Breakdowns, safety incidents, urgent client or site issues. Officers acknowledge immediately and post updates until resolved.</div></div>' +
-      '<div class="spacer"></div><button class="btn danger" data-new="Emergency">⚠ Raise Emergency</button></div>';
+    var h = '<div class="page-head"><div><h2>Emergency Board</h2><div class="sub">Breakdowns, safety incidents, urgent client or site issues. Acknowledge immediately and post updates until resolved.</div></div>' +
+      '<div class="spacer"></div>' + (isVisitor() ? '' : '<button class="btn danger" data-new="Emergency">⚠ Raise Emergency</button>') + '</div>';
     h += '<div class="card" style="margin-bottom:16px"><div class="card-head"><h3>Active (' + open.length + ')</h3></div><div class="card-pad">';
     h += open.length ? open.map(function (t) {
-      var since = now() - ms(t.created_at);
-      return '<div class="card emg-card" data-task="' + esc(t.id) + '"><div class="row"><span class="pulse"></span><span class="code">' + esc(t.code) + '</span><b>' + esc(t.title) + '</b><span class="spacer"></span>' + statusBadge(t.status) + '</div>' +
+      return '<div class="card emg-card" data-task="' + esc(t.id) + '"><div class="row"><span class="pulse"></span><span class="code">' + esc(t.code) + '</span><b>' + esc(t.title) + '</b><span class="spacer"></span>' + (canPlan() ? '<button class="btn sm green" data-alert="' + esc(t.id) + '">✆ Alert team</button>' : '') + statusBadge(t.status) + '</div>' +
         '<div class="small muted" style="margin:4px 0">' + esc(pname(t.project_id)) + ' · Responsible: <b>' + esc(uname(t.assignee)) + '</b> · raised by ' + esc(uname(t.created_by)) + ' ' + rel(t.created_at) + '</div>' +
-        '<div class="row small"><span>Open for <span class="timer">' + dur(since) + '</span></span>' +
+        '<div class="row small"><span>Open for <span class="timer">' + dur(now() - ms(t.created_at)) + '</span></span>' +
         (t.acknowledged_at ? '<span class="muted">· acknowledged in ' + dur(responseMs(t)) + '</span>' : '<span class="b b-od">NOT ACKNOWLEDGED</span>') +
         (t.due_at ? '<span class="muted">· target ' + fmtDT(t.due_at) + '</span>' : '') + (isOverdue(t) ? '<span class="b b-od">Overdue</span>' : '') +
         '<span class="muted">· ' + t.progress + '%</span></div></div>';
@@ -615,12 +849,13 @@
         return '<tr data-task="' + esc(t.id) + '" style="cursor:pointer"><td class="code">' + esc(t.code) + '</td><td>' + esc(t.title) + '</td><td>' + esc(pname(t.project_id)) + '</td><td>' + esc(uname(t.assignee)) + '</td><td class="nowrap">' + fmtDT(t.created_at) + '</td><td class="num">' + dur(responseMs(t)) + '</td><td class="num">' + dur(resolutionMs(t)) + '</td><td>' + statusBadge(t.status) + '</td></tr>';
       }).join('') : '<tr><td colspan="8" class="empty">None yet.</td></tr>') + '</tbody></table></div></div>';
     v.innerHTML = h;
+    $$('[data-alert]', v).forEach(function (b) { b.onclick = function (e) { e.stopPropagation(); openShare(taskShare(task(b.getAttribute('data-alert')), 'EMERGENCY')); }; });
     bindCommon(v);
   }
 
   /* ================= sequence ================= */
   function viewSequence(v) {
-    var owner = isOwner(), sq = ui.seq;
+    var plan = canPlan(), mayMove = plan || isPlanner(), sq = ui.seq;
     var projects = S.projects.filter(function (p) { return p.active || S.tasks.some(function (t) { return t.project_id === p.id; }); });
     if (!sq.project || !project(sq.project)) {
       var withTasks = projects.filter(function (p) { return S.tasks.some(function (t) { return t.project_id === p.id; }); });
@@ -632,9 +867,12 @@
     if (!sq.order || sq.order.length !== saved.length || sq.order.some(function (id) { return saved.indexOf(id) < 0; })) sq.order = saved.slice();
     var changed = sq.order.join() !== saved.join();
     var pos = {}; sq.order.forEach(function (id, i) { pos[id] = i; });
-    var h = '<div class="page-head"><div><h2>Sequence Plan</h2><div class="sub">Order of execution for each site. ' + (owner ? 'Use ▲▼ to re-sequence; every change is saved as a numbered revision with a reason.' : 'Planned by Owners.') + '</div></div><div class="spacer"></div>' +
+    var pendSeq = (S.requests || []).filter(function (q) { return q.type === 'reorder' && q.status === 'pending' && q.project_id === sq.project; });
+    var h = '<div class="page-head"><div><h2>Sequence Plan</h2><div class="sub">Order of execution for each site. ' +
+      (plan ? 'Use ▲▼ to re-sequence; every change is saved as a numbered revision with a reason.' : isPlanner() ? 'Use ▲▼ to propose a new order – it applies after ' + esc(approverNames('owner')) + ' approves.' : 'Planned by the Owner / Manager.') + '</div></div><div class="spacer"></div>' +
       '<select id="sqp" style="width:auto;min-width:220px">' + opts(projects.map(function (p) { return { v: p.id, l: p.name }; }), sq.project) + '</select>' +
-      (owner ? '<button class="btn primary" id="sqNew">+ Add step</button>' : '') + '</div>';
+      (canPlan() ? '<button class="btn" id="sqWa">✆ Share plan</button>' : '') + (isVisitor() ? '' : '<button class="btn primary" id="sqNew">+ Add step</button>') + '</div>';
+    if (pendSeq.length) h += '<div class="note-box">⏳ A sequence change for this site is waiting for approval. <a href="#approvals">View</a></div>';
     var done = all.filter(isDone).length;
     h += '<div class="card" style="margin-bottom:16px"><div class="card-head"><h3>' + esc(pname(sq.project)) + '</h3><span class="small muted">' + done + ' / ' + all.length + ' steps done</span></div>';
     h += '<div class="card-pad" style="padding-bottom:4px"><div class="bar" style="height:8px;margin-bottom:12px"><i style="width:' + (all.length ? done / all.length * 100 : 0) + '%;background:var(--green)"></i></div></div>';
@@ -644,22 +882,23 @@
       else if (dep && !isDone(dep) && (t.status === 'In Progress' || isDone(t))) warn = '⚠ started before ' + dep.code + ' finished';
       return '<div class="seq-row' + (isDone(t) ? ' done' : '') + (t.seq !== i + 1 ? ' moved' : '') + '" data-task="' + esc(t.id) + '" style="cursor:pointer">' +
         '<div><div class="seq-no">' + (i + 1) + '</div></div><div class="c-code code">' + esc(t.code) + '</div>' +
-        '<div style="min-width:0"><div class="tl-title">' + esc(t.title) + '</div><div class="tl-meta">' + (dep ? 'after ' + esc(dep.code) + ' · ' : '') + esc(t.category) + (t.priority !== 'Normal' ? ' · ' + esc(t.priority) : '') + '</div>' + (warn ? '<div class="seq-warn">' + esc(warn) + '</div>' : '') + '</div>' +
+        '<div style="min-width:0"><div class="tl-title">' + esc(t.title) + '</div><div class="tl-meta">' + (dep ? 'after ' + esc(dep.code) + ' · ' : '') + esc(t.category) + (t.subcontractor_id ? ' · ⚒ ' + esc(subname(t.subcontractor_id)) : '') + (t.priority !== 'Normal' ? ' · ' + esc(t.priority) : '') + '</div>' + (warn ? '<div class="seq-warn">' + esc(warn) + '</div>' : '') + '</div>' +
         '<div class="c-who small">' + esc(uname(t.assignee)) + '</div><div class="c-st">' + statusBadge(t.status) + '</div><div class="c-due small' + (isOverdue(t) ? '" style="color:var(--red)' : ' muted') + '">' + (t.due_at ? fmtD(t.due_at) : '—') + '</div>' +
-        '<div class="right nowrap">' + (owner ? '<button class="icon-btn" data-mv="-1" data-i="' + i + '"' + (i === 0 ? ' disabled' : '') + ' aria-label="Move up">▲</button> <button class="icon-btn" data-mv="1" data-i="' + i + '"' + (i === sq.order.length - 1 ? ' disabled' : '') + ' aria-label="Move down">▼</button>' : '') + '</div></div>';
+        '<div class="right nowrap">' + (mayMove ? '<button class="icon-btn" data-mv="-1" data-i="' + i + '"' + (i === 0 ? ' disabled' : '') + ' aria-label="Move up">▲</button> <button class="icon-btn" data-mv="1" data-i="' + i + '"' + (i === sq.order.length - 1 ? ' disabled' : '') + ' aria-label="Move down">▼</button>' : '') + '</div></div>';
     }).join('') : '<div class="empty">No tasks in this site yet.</div>';
-    if (owner && changed) {
-      h += '<div class="savebar"><b>Unsaved sequence change</b><input type="text" id="sqReason" placeholder="Reason for revision (required) e.g. Client changed priority of Block B" value="' + esc(sq.reason) + '">' +
-        '<button class="btn" id="sqUndo">Discard</button><button class="btn gold" id="sqSave">Save as revision</button></div>';
+    if (mayMove && changed) {
+      h += '<div class="savebar"><b>Unsaved sequence change</b><input type="text" id="sqReason" placeholder="Reason for revision (required) e.g. Client changed priority of Bay 2" value="' + esc(sq.reason) + '">' +
+        '<button class="btn" id="sqUndo">Discard</button><button class="btn gold" id="sqSave">' + (plan ? 'Save as revision' : 'Send for approval') + '</button></div>';
     }
     h += '</div>';
     var revs = S.seqRevisions.filter(function (r) { return r.project_id === sq.project; }).sort(function (a, b) { return a.at < b.at ? 1 : -1; });
     h += '<div class="card"><div class="card-head"><h3>Sequence revision history</h3></div><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Rev</th><th>Date</th><th>By</th><th>Reason</th><th>Old order → New order</th></tr></thead><tbody>' +
-      (revs.length ? revs.map(function (r) { return '<tr><td><b>R' + esc(r.rev_no) + '</b></td><td class="nowrap">' + fmtDT(r.at) + '</td><td>' + esc(uname(r.user_id)) + '</td><td>' + esc(r.reason) + '</td><td class="small"><div class="muted">' + esc(r.old_value) + '</div><div>→ ' + esc(r.new_value) + '</div></td></tr>'; }).join('')
+      (revs.length ? revs.map(function (r) { return '<tr><td><b>R' + esc(r.rev_no) + '</b></td><td class="nowrap">' + fmtDT(r.at) + '</td><td>' + esc(uname(r.user_id)) + (r.approved_by ? '<div class="small muted">approved by ' + esc(uname(r.approved_by)) + '</div>' : '') + '</td><td>' + esc(r.reason) + '</td><td class="small"><div class="muted">' + esc(r.old_value) + '</div><div>→ ' + esc(r.new_value) + '</div></td></tr>'; }).join('')
         : '<tr><td colspan="5" class="empty">No revisions yet – original sequence.</td></tr>') + '</tbody></table></div></div>';
     v.innerHTML = h;
     $('#sqp').onchange = function () { sq.project = this.value; sq.order = null; sq.reason = ''; viewSequence(v); };
     if ($('#sqNew')) $('#sqNew').onclick = function () { taskForm(null, { project_id: sq.project }); };
+    if ($('#sqWa')) $('#sqWa').onclick = function () { openShare({ title: '✆ Share work plan · ' + pname(sq.project), text: planMsg(sq.project) }); };
     $$('[data-mv]', v).forEach(function (b) {
       b.onclick = function (e) {
         e.stopPropagation();
@@ -673,14 +912,131 @@
     if ($('#sqSave')) $('#sqSave').onclick = function () {
       var reason = $('#sqReason').value.trim();
       if (!reason) { toast('Please enter the reason for this revision', true); $('#sqReason').focus(); return; }
-      api('reorder', { project_id: sq.project, order: sq.order, reason: reason }).then(function () { sq.order = null; sq.reason = ''; toast('Sequence revision saved'); render(); }).catch(function (e) { toast(e.message, true); });
+      api('reorder', { project_id: sq.project, order: sq.order, reason: reason }).then(function (r) { sq.order = null; sq.reason = ''; requestToast(r, 'Sequence change'); render(); }).catch(function (e) { toast(e.message, true); });
     };
     bindCommon(v);
   }
 
+  /* ================= sub-contractors ================= */
+  function viewSubs(v) {
+    var plan = canPlan();
+    var list = S.subcontractors.slice().sort(function (a, b) { return a.status === b.status ? a.name.localeCompare(b.name) : (a.status === 'pending' ? -1 : 1); });
+    var h = '<div class="page-head"><div><h2>Sub-contractors</h2><div class="sub">Sub-contractors work under a supervising officer and must follow the plan. ' +
+      (plan ? '' : 'New sub-contractors and their work are approved by ' + esc(approverNames('manager')) + '.') + '</div></div><div class="spacer"></div>' +
+      '<button class="btn primary" id="addSub">+ Add sub-contractor</button></div>';
+    h += '<div class="card"><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Sub-contractor</th><th>Trade</th><th>Supervisor</th><th>Status</th><th class="num">Open</th><th class="num">Overdue</th><th class="num">Done</th><th class="num">On-time</th><th>Plan compliance</th><th></th></tr></thead><tbody>' +
+      (list.length ? list.map(function (x) {
+        var ts = S.tasks.filter(function (t) { return t.subcontractor_id === x.id && t.status !== 'Cancelled'; });
+        var open = ts.filter(isOpen), od = open.filter(isOverdue), done = ts.filter(isDone);
+        var withDue = done.filter(function (t) { return t.due_at; });
+        var ot = withDue.length ? withDue.filter(onTime).length / withDue.length : null;
+        var comp = ts.length ? Math.round(((withDue.length ? ot : 1) * 0.6 + (open.length ? 1 - od.length / open.length : 1) * 0.4) * 100) : null;
+        var col = comp == null ? '#b8c0cc' : comp >= 80 ? 'var(--green)' : comp >= 60 ? 'var(--gold)' : 'var(--red)';
+        return '<tr><td><b>' + esc(x.name) + '</b>' + (x.phone ? '<div class="small muted">' + esc(x.phone) + '</div>' : '') + '</td><td>' + esc(x.trade) + '</td><td>' + esc(uname(x.supervisor)) + '</td>' +
+          '<td>' + (x.status === 'approved' ? (x.active ? '<span class="b b-co">Approved</span>' : '<span class="b b-ca">Inactive</span>') : x.status === 'pending' ? '<span class="b b-oh">Pending approval</span>' : '<span class="b b-od">Rejected</span>') + '</td>' +
+          '<td class="num">' + open.length + '</td><td class="num"' + (od.length ? ' style="color:var(--red);font-weight:700"' : '') + '>' + od.length + '</td><td class="num">' + done.length + '</td><td class="num">' + pct(ot) + '</td>' +
+          '<td><div class="score"><div class="bar"><i style="width:' + (comp || 0) + '%;background:' + col + '"></i></div><b>' + (comp == null ? '—' : comp) + '</b></div></td>' +
+          '<td class="right nowrap">' + (plan && x.status === 'approved' && x.active ? '<button class="btn sm green" data-subwa="' + esc(x.id) + '">✆</button> ' : '') + (x.status === 'approved' && x.active ? '<button class="btn sm" data-subwork="' + esc(x.id) + '">+ Work</button> ' : '') +
+          '<button class="btn sm" data-subtasks="' + esc(x.id) + '">Tasks</button>' + (plan ? ' <button class="btn sm" data-subedit="' + esc(x.id) + '">Edit</button>' : '') + '</td></tr>';
+      }).join('') : '<tr><td colspan="10" class="empty">No sub-contractors yet.</td></tr>') + '</tbody></table></div></div>';
+    h += '<div class="card card-pad small muted" style="margin-top:16px"><b style="color:var(--ink)">Plan compliance</b> = 60% on-time completion + 40% open work not past target. Assign every piece of sub-contractor work as a task with a target date so it can be tracked.</div>';
+    v.innerHTML = h;
+    $('#addSub').onclick = function () { subForm(null); };
+    $$('[data-subedit]', v).forEach(function (b) { b.onclick = function () { subForm(sub(b.getAttribute('data-subedit'))); }; });
+    $$('[data-subwork]', v).forEach(function (b) { b.onclick = function () { var x = sub(b.getAttribute('data-subwork')); taskForm(null, { subcontractor_id: x.id, assignee: isExecutor() ? me().id : x.supervisor }); }; });
+    $$('[data-subwa]', v).forEach(function (b) { b.onclick = function () { var id = b.getAttribute('data-subwa'); openShare({ title: '✆ Send work plan · ' + subname(id), text: subMsg(id), suggest: ['s:' + id] }); }; });
+    $$('[data-subtasks]', v).forEach(function (b) { b.onclick = function () { ui.tasks = { q: '', project: '', who: '', sub: b.getAttribute('data-subtasks'), status: 'all', priority: '', overdue: false }; location.hash = '#tasks'; }; });
+  }
+  function subForm(x) {
+    var isNew = !x; x = x || { active: true, supervisor: me().id };
+    var plan = canPlan();
+    openModal({
+      title: isNew ? 'Add sub-contractor' : 'Edit sub-contractor',
+      body: (isNew && !plan ? '<div class="note-box">This will be sent to <b>' + esc(approverNames('manager')) + '</b> for approval before work can be assigned.</div>' : '') +
+        '<label class="f"><span class="req">Name / firm</span><input type="text" name="name" value="' + esc(x.name) + '" placeholder="e.g. Shree Ganesh Civil Works"></label>' +
+        '<div class="grid2"><label class="f"><span>Trade</span><input type="text" name="trade" value="' + esc(x.trade) + '" placeholder="Civil / Electrical / Erection…"></label>' +
+        '<label class="f"><span>WhatsApp number</span><input type="text" name="phone" value="' + esc(x.phone) + '" placeholder="+91 98XXXXXXXX"></label></div>' +
+        '<label class="f"><span class="req">Supervising officer</span><select name="supervisor">' + opts(staff().map(function (u) { return { v: u.id, l: u.name }; }), x.supervisor) + '</select></label>' +
+        (isNew ? '' : '<label class="chk"><input type="checkbox" name="active"' + (x.active ? ' checked' : '') + '> Active</label>'),
+      submit: isNew && !plan ? 'Send for approval' : 'Save',
+      onSubmit: function (d) { if (!isNew) d.id = x.id; return api('saveSubcontractor', d).then(function (r) { requestToast(r, 'Sub-contractor'); }); }
+    });
+  }
+
+  /* ================= approvals ================= */
+  var REQ_TYPE = { task_new: 'New task', task_edit: 'Task change', reorder: 'Sequence change', subcontractor: 'New sub-contractor' };
+  function reqStatus(q) {
+    var c = { pending: 'b-oh', approved: 'b-co', rejected: 'b-od', withdrawn: 'b-ca' }[q.status] || 'b-ns';
+    return '<span class="b ' + c + '">' + esc(q.status.charAt(0).toUpperCase() + q.status.slice(1)) + '</span>';
+  }
+  function requestCard(q, canDecide) {
+    var p = q.payload || {}, body = '';
+    var fieldRow = function (k, v) { return v ? '<tr><td class="muted">' + k + '</td><td>' + v + '</td></tr>' : ''; };
+    if (q.type === 'task_new' && p.fields) {
+      var f = p.fields;
+      body = '<table class="tbl compact"><tbody>' + fieldRow('Title', '<b>' + esc(f.title) + '</b>') + fieldRow('Site', esc(pname(f.project_id))) + fieldRow('Responsible', esc(uname(f.assignee))) +
+        fieldRow('Sub-contractor', esc(subname(f.subcontractor_id))) + fieldRow('Priority', esc(f.priority)) + fieldRow('Category', esc(f.category)) + fieldRow('Planned start', f.planned_start ? fmtDT(f.planned_start) : '') +
+        fieldRow('Target', f.due_at ? fmtDT(f.due_at) : '') + fieldRow('Depends on', f.depends_on ? esc(revVal('Depends on', f.depends_on)) : '') + fieldRow('Description', esc(f.description)) + '</tbody></table>';
+    } else if (q.type === 'task_edit' && p.changes) {
+      body = '<table class="tbl compact"><thead><tr><th>Field</th><th>Current</th><th>Proposed</th></tr></thead><tbody>' + p.changes.map(function (c) {
+        return '<tr><td>' + esc(c.label) + '</td><td class="muted">' + esc(revVal(c.label, c.old)) + '</td><td><b>' + esc(revVal(c.label, c.new)) + '</b></td></tr>';
+      }).join('') + '</tbody></table>';
+    } else if (q.type === 'reorder') {
+      body = '<div class="small"><div class="muted">Site: ' + esc(pname(q.project_id)) + '</div><div class="muted">Current: ' + esc(p.old_order) + '</div><div><b>Proposed: ' + esc(p.new_order) + '</b></div></div>';
+    } else if (q.type === 'subcontractor') {
+      var x = sub(p.sub_id);
+      body = x ? '<div><b>' + esc(x.name) + '</b>' + (x.trade ? ' · ' + esc(x.trade) : '') + (x.phone ? ' · ' + esc(x.phone) : '') + '<div class="small muted">Supervisor: ' + esc(uname(x.supervisor)) + '</div></div>' : '';
+    }
+    var t = q.task_id ? task(q.task_id) : null;
+    return '<div class="req-card' + (q.status === 'pending' ? ' pending' : '') + '"><div class="row"><span class="b b-role">' + esc(REQ_TYPE[q.type] || q.type) + '</span>' +
+      (t ? '<a href="#" data-goto="' + esc(t.id) + '"><span class="code">' + esc(t.code) + '</span> ' + esc(t.title) + '</a>' : '<b>' + esc(q.summary) + '</b>') + '<span class="spacer"></span>' + reqStatus(q) + '</div>' +
+      '<div class="small muted" style="margin:4px 0 8px">Requested by <b>' + esc(uname(q.requested_by)) + '</b> · ' + fmtDT(q.created_at) + ' · approver: ' + esc(approverNames(q.approver_role)) + '</div>' +
+      body + (q.reason ? '<div class="small" style="margin-top:6px"><b>Reason:</b> ' + esc(q.reason) + '</div>' : '') +
+      (q.decided_at ? '<div class="small muted" style="margin-top:6px">' + esc(q.status) + ' by ' + esc(uname(q.decided_by)) + ' · ' + fmtDT(q.decided_at) + (q.decision_note ? ' – ' + esc(q.decision_note) : '') + '</div>' : '') +
+      (q.status === 'pending' && (canDecide || q.requested_by === me().id) ? '<div class="actions">' +
+        (canDecide ? '<button class="btn green sm" data-approve="' + esc(q.id) + '">✔ Approve</button><button class="btn ghost-danger sm" data-reject="' + esc(q.id) + '">✗ Reject</button>' : '') +
+        (q.requested_by === me().id ? '<button class="btn sm" data-withdraw="' + esc(q.id) + '">Withdraw</button>' : '') + '</div>' : '') + '</div>';
+  }
+  function viewApprovals(v) {
+    var reqs = (S.requests || []).slice().sort(function (a, b) { return a.created_at < b.created_at ? 1 : -1; });
+    var mineToDecide = pendingFor();
+    var myReqs = reqs.filter(function (q) { return q.requested_by === me().id; });
+    var decided = reqs.filter(function (q) { return q.status !== 'pending' && q.requested_by !== me().id; });
+    var h = '<div class="page-head"><div><h2>Approvals</h2><div class="sub">' + approvalRules() + '</div></div></div>';
+    if (canPlan()) {
+      h += '<div class="card" style="margin-bottom:16px"><div class="card-head"><h3>Waiting for your approval (' + mineToDecide.length + ')</h3></div><div class="card-pad">' +
+        (mineToDecide.length ? mineToDecide.map(function (q) { return requestCard(q, true); }).join('') : '<div class="empty">Nothing waiting. 👍</div>') + '</div></div>';
+      var others = reqs.filter(function (q) { return q.status === 'pending' && mineToDecide.indexOf(q) < 0 && q.requested_by !== me().id; });
+      if (others.length) h += '<div class="card" style="margin-bottom:16px"><div class="card-head"><h3>Pending with others (' + others.length + ')</h3></div><div class="card-pad">' + others.map(function (q) { return requestCard(q, false); }).join('') + '</div></div>';
+    }
+    if (!isTop()) h += '<div class="card" style="margin-bottom:16px"><div class="card-head"><h3>My requests (' + myReqs.length + ')</h3></div><div class="card-pad">' +
+      (myReqs.length ? myReqs.map(function (q) { return requestCard(q, false); }).join('') : '<div class="empty">You have not sent any requests.</div>') + '</div></div>';
+    if (canPlan() && decided.length) h += '<div class="card"><div class="card-head"><h3>Recent decisions (60 days)</h3></div><div class="card-pad">' + decided.slice(0, 30).map(function (q) { return requestCard(q, false); }).join('') + '</div></div>';
+    v.innerHTML = h;
+    $$('[data-goto]', v).forEach(function (a) { a.onclick = function (e) { e.preventDefault(); openTask(a.getAttribute('data-goto')); }; });
+    $$('[data-approve]', v).forEach(function (b) {
+      b.onclick = function () { b.disabled = true; api('decideRequest', { id: b.getAttribute('data-approve'), decision: 'approve' }).then(function () { toast('Approved and applied'); render(); }).catch(function (e) { b.disabled = false; toast(e.message, true); }); };
+    });
+    $$('[data-reject]', v).forEach(function (b) {
+      b.onclick = function () {
+        promptNote('Reject request', 'Reason for rejecting', true, 'Reject', 'danger').then(function (note) {
+          if (note === null) return;
+          api('decideRequest', { id: b.getAttribute('data-reject'), decision: 'reject', note: note }).then(function () { toast('Request rejected'); render(); }).catch(function (e) { toast(e.message, true); });
+        });
+      };
+    });
+    $$('[data-withdraw]', v).forEach(function (b) {
+      b.onclick = function () { api('cancelRequest', { id: b.getAttribute('data-withdraw') }).then(function () { toast('Request withdrawn'); render(); }).catch(function (e) { toast(e.message, true); }); };
+    });
+  }
+  function approvalRules() {
+    var o = approverNames('owner'), m = approverNames('manager');
+    return 'Planner changes (new tasks, edits, priority &amp; sequence) → ' + esc(o) + '. Sub-contractors and sub-contractor work → ' + esc(m) + '. Ground-execution requests → ' + esc(m) + '. ' + esc(o) + ' can decide any request.';
+  }
+
   /* ================= daily reports ================= */
   function viewReports(v) {
-    var owner = isOwner(), f = ui.reports;
+    var plan = canPlan(), f = ui.reports;
     var list = S.reports.filter(function (r) {
       if (f.who && r.user_id !== f.who) return false;
       if (f.project && r.project_id !== f.project) return false;
@@ -688,12 +1044,12 @@
       if (f.to && r.date > f.to) return false;
       return true;
     }).sort(function (a, b) { return a.date < b.date ? 1 : a.date > b.date ? -1 : (a.created_at < b.created_at ? 1 : -1); });
-    var h = '<div class="page-head"><div><h2>Daily Site Reports</h2><div class="sub">Officers submit one report per site per day: work done, manpower, material, hindrances and next-day plan.</div></div><div class="spacer"></div>' +
-      (owner ? '<button class="btn" id="csvRep">⇩ Export CSV</button>' : '') + '<button class="btn primary" data-report-new>+ Submit report</button></div>';
-    if (owner) {
+    var h = '<div class="page-head"><div><h2>Daily Site Reports</h2><div class="sub">One report per site per day: work done, manpower, material, hindrances and next-day plan.</div></div><div class="spacer"></div>' +
+      (plan ? '<button class="btn" id="csvRep">⇩ Export CSV</button>' : '') + '<button class="btn primary" data-report-new>+ Submit report</button></div>';
+    if (plan) {
       var today = todayStr();
       h += '<div class="card card-pad" style="margin-bottom:16px"><div class="row" style="margin-bottom:8px"><b>Today\'s reporting status</b><span class="small muted">' + esc(fmtD(today)) + '</span></div><div class="chips">' +
-        activeUsers().filter(function (u) { return u.role === 'officer'; }).map(function (u) {
+        staff().filter(function (u) { return u.role !== 'owner'; }).map(function (u) {
           var n = S.reports.filter(function (r) { return r.user_id === u.id && r.date === today; }).length;
           return '<span class="chip ' + (n ? 'ok' : 'no') + '">' + (n ? '✓ ' : '✗ ') + esc(u.name) + (n > 1 ? ' (' + n + ')' : '') + '</span>';
         }).join('') + '</div></div>';
@@ -701,7 +1057,7 @@
       h += '<div class="card" style="margin-bottom:16px">' + reportReminder() + '</div>';
     }
     h += '<div class="card"><div class="filters" style="grid-template-columns:repeat(4,1fr) auto">' +
-      (owner ? '<select id="rw">' + opts(S.users.map(function (u) { return { v: u.id, l: u.name }; }), f.who, 'All officers') + '</select>' : '<span></span>') +
+      (plan ? '<select id="rw">' + opts(staff().map(function (u) { return { v: u.id, l: u.name }; }), f.who, 'All officers') + '</select>' : '<span></span>') +
       '<select id="rp">' + opts(S.projects.map(function (p) { return { v: p.id, l: p.name }; }), f.project, 'All sites') + '</select>' +
       '<input type="date" id="rf" value="' + esc(f.from) + '" title="From date">' +
       '<input type="date" id="rt" value="' + esc(f.to) + '" title="To date"><button class="btn sm" id="rclr">Clear</button></div>';
@@ -710,7 +1066,7 @@
       var row = function (k, val, cls) { return val ? '<dt>' + k + '</dt><dd class="' + (cls || '') + '">' + esc(val) + '</dd>' : ''; };
       return '<div class="rep"><div class="row"><b>' + esc(fmtD(r.date)) + '</b><span class="muted">·</span><span>' + esc(uname(r.user_id)) + '</span><span class="muted">· ' + esc(pname(r.project_id)) + '</span>' +
         (r.issues ? '<span class="b b-od">Hindrance reported</span>' : '') + '<span class="spacer"></span>' +
-        ((mine || owner) ? '<button class="btn sm" data-redit="' + esc(r.id) + '">Edit</button><button class="btn sm ghost-danger" data-rdel="' + esc(r.id) + '">Delete</button>' : '') + '</div>' +
+        ((mine || plan) ? '<button class="btn sm" data-redit="' + esc(r.id) + '">Edit</button><button class="btn sm ghost-danger" data-rdel="' + esc(r.id) + '">Delete</button>' : '') + '</div>' +
         '<dl>' + row('Work done', r.work_done) + row('Manpower / machinery', r.manpower) + row('Material', r.materials) + row('Hindrances / issues', r.issues, 'issue') + row('Plan for next day', r.next_plan) + row('Weather', r.weather) + '</dl>' +
         '<div class="small muted" style="margin-top:6px">Submitted ' + fmtDT(r.created_at) + (r.updated_at && r.updated_at !== r.created_at ? ' · edited ' + fmtDT(r.updated_at) : '') + '</div></div>';
     }).join('') : '<div class="empty">No reports found.</div>';
@@ -738,7 +1094,7 @@
       body: '<div class="grid2"><label class="f"><span class="req">Date</span><input type="date" name="date" value="' + esc(r.date || todayStr()) + '" max="' + todayStr(1) + '"></label>' +
         '<label class="f"><span class="req">Site / Project</span><select name="project_id">' + opts(activeProjects().map(function (p) { return { v: p.id, l: p.name }; }), defProject) + '</select></label></div>' +
         '<label class="f"><span class="req">Work done today</span><textarea name="work_done" rows="4" placeholder="Activities completed, quantities, locations…">' + esc(r.work_done) + '</textarea></label>' +
-        '<div class="grid2"><label class="f"><span>Manpower / machinery</span><input type="text" name="manpower" value="' + esc(r.manpower) + '" placeholder="e.g. 12 labour, 2 mason, 1 JCB"></label>' +
+        '<div class="grid2"><label class="f"><span>Manpower / machinery / sub-contractors</span><input type="text" name="manpower" value="' + esc(r.manpower) + '" placeholder="e.g. 12 labour, 2 mason, 1 JCB"></label>' +
         '<label class="f"><span>Material received / used</span><input type="text" name="materials" value="' + esc(r.materials) + '" placeholder="e.g. Cement 50 bags received"></label></div>' +
         '<label class="f"><span>Hindrances / issues</span><textarea name="issues" rows="2" placeholder="Anything blocking work, shortages, safety, client queries…">' + esc(r.issues) + '</textarea></label>' +
         '<label class="f"><span>Plan for next day</span><textarea name="next_plan" rows="2">' + esc(r.next_plan) + '</textarea></label>' +
@@ -767,10 +1123,8 @@
     var mine = S.tasks.filter(function (t) { return t.assignee === u.id && t.status !== 'Cancelled' && ms(t.assigned_at || t.created_at) >= from; });
     var done = mine.filter(isDone), open = mine.filter(isOpen);
     var withDue = done.filter(function (t) { return t.due_at; });
-    var onT = withDue.filter(onTime).length;
     var resp = mine.map(responseMs).filter(function (x) { return x != null; });
     var res = done.map(resolutionMs).filter(function (x) { return x != null; });
-    var avg = function (a) { return a.length ? a.reduce(function (x, y) { return x + y; }, 0) / a.length : null; };
     var od = open.filter(isOverdue).length;
     var reps = S.reports.filter(function (r) { return r.user_id === u.id && Date.parse(r.date + 'T00:00:00') >= from; });
     var repDays = {}; reps.forEach(function (r) { repDays[r.date] = 1; });
@@ -780,9 +1134,9 @@
       assigned: mine.length, done: done.length, open: open.length, overdue: od,
       emergencies: done.filter(function (t) { return t.priority === 'Emergency'; }).length,
       completion: mine.length ? done.length / mine.length : null,
-      onTime: withDue.length ? onT / withDue.length : null,
+      onTime: withDue.length ? withDue.filter(onTime).length / withDue.length : null,
       avgResp: avg(resp), avgRes: avg(res),
-      reports: Object.keys(repDays).length, reportRate: u.role === 'officer' && wd ? Math.min(1, Object.keys(repDays).length / wd) : null,
+      reports: Object.keys(repDays).length, reportRate: u.role !== 'owner' && wd ? Math.min(1, Object.keys(repDays).length / wd) : null,
       overdueFree: open.length ? 1 - od / open.length : (mine.length ? 1 : null)
     };
     var parts = [[m.onTime, 40], [m.completion, 25], [m.reportRate, 20], [m.overdueFree, 15]].filter(function (p) { return p[0] != null; });
@@ -790,51 +1144,194 @@
     m.score = wsum ? Math.round(parts.reduce(function (a, p) { return a + p[0] * p[1]; }, 0) / wsum * 100) : null;
     return m;
   }
-  function pct(x) { return x == null ? '—' : Math.round(x * 100) + '%'; }
   function viewPerformance(v) {
-    var owner = isOwner(), key = ui.perf.range, from = rangeStart(key);
-    var users = owner ? S.users.filter(function (u) { return u.active && (u.role === 'officer' || S.tasks.some(function (t) { return t.assignee === u.id; })); }) : [me()];
+    var plan = canPlan(), key = ui.perf.range, from = rangeStart(key);
+    var users = plan ? staff().filter(function (u) { return u.role !== 'owner' || S.tasks.some(function (t) { return t.assignee === u.id; }); }) : [me()];
     var rows = users.map(function (u) { return { u: u, m: perfFor(u, from) }; }).sort(function (a, b) { return (b.m.score || -1) - (a.m.score || -1); });
-    var h = '<div class="page-head"><div><h2>Employee Performance</h2><div class="sub">' + (owner ? 'All responsible officers' : 'Your performance') + ' · tasks assigned in the selected period</div></div><div class="spacer"></div>' +
+    var h = '<div class="page-head"><div><h2>Employee Performance</h2><div class="sub">' + (plan ? 'Whole team' : 'Your performance') + ' · tasks assigned in the selected period</div></div><div class="spacer"></div>' +
       '<select id="pr" style="width:auto">' + opts([{ v: 'month', l: 'This month' }, { v: '30', l: 'Last 30 days' }, { v: '90', l: 'Last 90 days' }, { v: 'year', l: 'This year' }, { v: 'all', l: 'All time' }], key) + '</select>' +
-      (owner ? '<button class="btn" id="csvPerf">⇩ Export CSV</button>' : '') + '</div>';
-    h += '<div class="card" style="margin-bottom:16px"><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Officer</th><th>Score</th><th class="num">Assigned</th><th class="num">Completed</th><th class="num">Open</th><th class="num">Overdue</th><th class="num">On-time</th><th class="num">Avg response</th><th class="num">Avg resolution</th><th class="num">Emergencies closed</th><th class="num">Report days</th><th class="num">Reporting</th></tr></thead><tbody>' +
+      (plan ? '<button class="btn" id="csvPerf">⇩ Export CSV</button>' : '') + '</div>';
+    h += '<div class="card" style="margin-bottom:16px"><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Person</th><th>Score</th><th class="num">Assigned</th><th class="num">Completed</th><th class="num">Open</th><th class="num">Overdue</th><th class="num">On-time</th><th class="num">Avg response</th><th class="num">Avg resolution</th><th class="num">Emergencies closed</th><th class="num">Report days</th><th class="num">Reporting</th></tr></thead><tbody>' +
       (rows.length ? rows.map(function (r) {
         var m = r.m, sc = m.score, col = sc == null ? '#b8c0cc' : sc >= 80 ? 'var(--green)' : sc >= 60 ? 'var(--gold)' : 'var(--red)';
-        return '<tr><td><b>' + esc(r.u.name) + '</b><div class="small muted">' + esc(r.u.title || r.u.role) + '</div></td>' +
+        return '<tr><td><b>' + esc(r.u.name) + '</b><div class="small muted">' + esc(roleName(r.u.role)) + '</div></td>' +
           '<td><div class="score"><div class="bar"><i style="width:' + (sc || 0) + '%;background:' + col + '"></i></div><b>' + (sc == null ? '—' : sc) + '</b></div></td>' +
           '<td class="num">' + m.assigned + '</td><td class="num">' + m.done + '</td><td class="num">' + m.open + '</td><td class="num"' + (m.overdue ? ' style="color:var(--red);font-weight:700"' : '') + '>' + m.overdue + '</td>' +
           '<td class="num">' + pct(m.onTime) + '</td><td class="num">' + dur(m.avgResp) + '</td><td class="num">' + dur(m.avgRes) + '</td><td class="num">' + m.emergencies + '</td><td class="num">' + m.reports + '</td><td class="num">' + pct(m.reportRate) + '</td></tr>';
       }).join('') : '<tr><td colspan="12" class="empty">No data.</td></tr>') + '</tbody></table></div></div>';
     h += '<div class="card card-pad small muted"><b style="color:var(--ink)">How the score is calculated (0–100)</b><br>' +
-      '40% on-time completion (completed on or before target) · 25% completion rate (completed ÷ assigned) · 20% daily-report discipline (days reported ÷ working days Mon–Sat) · 15% no-overdue factor (open tasks not past target). ' +
+      '40% on-time completion · 25% completion rate · 20% daily-report discipline (days reported ÷ working days Mon–Sat) · 15% no-overdue factor. ' +
       'Parts with no data are left out and the rest re-weighted. <b>Response</b> = assigned → acknowledged/started. <b>Resolution</b> = assigned → completed.</div>';
     v.innerHTML = h;
     $('#pr').onchange = function () { ui.perf.range = this.value; viewPerformance(v); };
     if ($('#csvPerf')) $('#csvPerf').onclick = function () {
-      csv('performance-' + key + '-' + todayStr() + '.csv', [['Officer', 'Score', 'Assigned', 'Completed', 'Open', 'Overdue', 'On-time %', 'Avg response (h)', 'Avg resolution (h)', 'Emergencies closed', 'Report days', 'Reporting %']].concat(rows.map(function (r) {
-        var m = r.m, hrs = function (x) { return x == null ? '' : (x / 3600e3).toFixed(1); };
-        return [r.u.name, m.score == null ? '' : m.score, m.assigned, m.done, m.open, m.overdue, m.onTime == null ? '' : Math.round(m.onTime * 100), hrs(m.avgResp), hrs(m.avgRes), m.emergencies, m.reports, m.reportRate == null ? '' : Math.round(m.reportRate * 100)];
+      csv('performance-' + key + '-' + todayStr() + '.csv', [['Person', 'Role', 'Score', 'Assigned', 'Completed', 'Open', 'Overdue', 'On-time %', 'Avg response (h)', 'Avg resolution (h)', 'Emergencies closed', 'Report days', 'Reporting %']].concat(rows.map(function (r) {
+        var m = r.m;
+        return [r.u.name, roleName(r.u.role), m.score == null ? '' : m.score, m.assigned, m.done, m.open, m.overdue, m.onTime == null ? '' : Math.round(m.onTime * 100), hrs(m.avgResp), hrs(m.avgRes), m.emergencies, m.reports, m.reportRate == null ? '' : Math.round(m.reportRate * 100)];
       })));
     };
   }
 
+  /* ================= printable summary ================= */
+  function periodRange(sm) {
+    var t0 = dayStart(now()), d = new Date();
+    if (sm.period === 'today') return { from: t0, to: now(), label: 'Today · ' + df.format(d) };
+    if (sm.period === '7d') return { from: t0 - 6 * 864e5, to: now(), label: 'Last 7 days · ' + df.format(new Date(t0 - 6 * 864e5)) + ' – ' + df.format(d) };
+    if (sm.period === 'month') { var s = new Date(d.getFullYear(), d.getMonth() - 1, 1).getTime(), e = new Date(d.getFullYear(), d.getMonth(), 1).getTime() - 1; return { from: s, to: e, label: 'Last month · ' + mf.format(new Date(s)) }; }
+    var f = sm.from ? Date.parse(sm.from + 'T00:00:00') : t0, tt = sm.to ? Date.parse(sm.to + 'T00:00:00') + 864e5 - 1 : now();
+    return { from: f, to: tt, label: 'Custom · ' + df.format(new Date(f)) + ' – ' + df.format(new Date(tt)) };
+  }
+  function viewSummary(v) {
+    var sm = ui.summary, pr = periodRange(sm);
+    var key = pr.from + '-' + pr.to;
+    var h = '<div class="page-head no-print"><div><h2>Print Summary</h2><div class="sub">Task summary for printing or saving as PDF</div></div><div class="spacer"></div>' +
+      '<div class="seg">' + [['today', 'Today'], ['7d', 'Last 7 Days'], ['month', 'Last Month'], ['custom', 'Custom']].map(function (p) { return '<button class="btn sm' + (sm.period === p[0] ? ' primary' : '') + '" data-per="' + p[0] + '">' + p[1] + '</button>'; }).join('') + '</div>' +
+      (sm.period === 'custom' ? '<input type="date" id="smf" value="' + esc(sm.from) + '" style="width:auto"><input type="date" id="smt" value="' + esc(sm.to) + '" style="width:auto">' : '') +
+      '<button class="btn gold" id="smPrint">⎙ Print / Save PDF</button></div>';
+    h += '<div id="smBody">' + (sm.data && sm.key === key ? summaryHtml(pr, sm.data) : '<div class="card empty">Loading…</div>') + '</div>';
+    v.innerHTML = h;
+    $$('[data-per]', v).forEach(function (b) { b.onclick = function () { sm.period = b.getAttribute('data-per'); if (sm.period === 'custom' && !sm.from) { sm.from = todayStr(-30); sm.to = todayStr(); } viewSummary(v); }; });
+    if ($('#smf')) { $('#smf').onchange = function () { sm.from = this.value; viewSummary(v); }; $('#smt').onchange = function () { sm.to = this.value; viewSummary(v); }; }
+    $('#smPrint').onclick = function () { window.print(); };
+    if (!(sm.data && sm.key === key)) {
+      api('summary', { from: new Date(pr.from).toISOString(), to: new Date(pr.to).toISOString() }, true).then(function (r) {
+        sm.data = r.summary; sm.key = key;
+        if (route() === 'summary' && $('#smBody')) $('#smBody').innerHTML = summaryHtml(pr, sm.data);
+      }).catch(function (e) { if ($('#smBody')) $('#smBody').innerHTML = '<div class="card empty">' + esc(e.message) + '</div>'; });
+    }
+  }
+  function summaryHtml(pr, data) {
+    var inR = function (iso) { var x = ms(iso); return !isNaN(x) && x >= pr.from && x <= pr.to; };
+    var dIn = function (ds) { var x = Date.parse(ds + 'T12:00:00'); return x >= dayStart(pr.from) && x <= pr.to + 1; };
+    var all = S.tasks;
+    var created = all.filter(function (t) { return inR(t.created_at); });
+    var completed = all.filter(function (t) { return isDone(t) && inR(t.completed_at); });
+    var withDue = completed.filter(function (t) { return t.due_at; });
+    var ot = withDue.length ? withDue.filter(onTime).length / withDue.length : null;
+    var open = all.filter(isOpen), od = open.filter(isOverdue);
+    var emgR = all.filter(function (t) { return t.priority === 'Emergency' && inR(t.created_at); });
+    var emgC = completed.filter(function (t) { return t.priority === 'Emergency'; });
+    var reports = S.reports.filter(function (r) { return dIn(r.date); });
+    var taskRevs = data.revisions.filter(function (r) { return r.task_id; }), seqRevs = data.revisions.filter(function (r) { return !r.task_id; });
+    var decided = data.requests.filter(function (q) { return q.status !== 'pending' && inR(q.decided_at); });
+    var avgRes = avg(completed.map(resolutionMs).filter(function (x) { return x != null; }));
+    var kp = function (val, label, cls) { return '<div class="card kpi ' + (cls || '') + '" style="cursor:default"><div class="v">' + val + '</div><div class="l">' + label + '</div></div>'; };
+    var h = '<div class="print-head"><div class="brand"><img class="brand-mark" src="logo.png" alt="Royal Infra Projects"><div><div class="brand-name">Royal Infra Projects</div><div class="brand-sub">Task Planning &amp; Monitoring</div></div></div>' +
+      '<div class="right"><h2>Task Summary</h2><div><b>' + esc(pr.label) + '</b></div><div class="small muted">Prepared by ' + esc(me().name) + ' · ' + fmtDT(new Date().toISOString()) + '</div></div></div>';
+    h += '<div class="kpis">' + kp(created.length, 'Tasks created') + kp(completed.length, 'Completed', 'green') + kp(pct(ot), 'On-time completion') +
+      kp(avgRes == null ? '—' : dur(avgRes), 'Avg resolution') + kp(emgR.length + ' / ' + emgC.length, 'Emergencies raised / closed', emgR.length ? 'red' : '') +
+      kp(od.length, 'Overdue now', od.length ? 'red' : '') + kp(open.length, 'Open now') + kp(reports.length, 'Daily reports') +
+      kp(taskRevs.length + seqRevs.length, 'Plan revisions') + kp(decided.length, 'Approvals decided') + '</div>';
+    // per person
+    var people = staff();
+    h += '<div class="card print-block" style="margin-bottom:16px"><div class="card-head"><h3>By person</h3></div><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Person</th><th>Role</th><th class="num">New assigned</th><th class="num">Completed</th><th class="num">On-time</th><th class="num">Updates posted</th><th class="num">Report days</th><th class="num">Open now</th><th class="num">Overdue now</th></tr></thead><tbody>' +
+      people.map(function (u) {
+        var c = completed.filter(function (t) { return t.assignee === u.id; }), cd = c.filter(function (t) { return t.due_at; });
+        var rd = {}; reports.filter(function (r) { return r.user_id === u.id; }).forEach(function (r) { rd[r.date] = 1; });
+        var o = open.filter(function (t) { return t.assignee === u.id; });
+        return '<tr><td><b>' + esc(u.name) + '</b></td><td class="small muted">' + esc(roleName(u.role)) + '</td><td class="num">' + all.filter(function (t) { return t.assignee === u.id && inR(t.assigned_at || t.created_at); }).length + '</td>' +
+          '<td class="num">' + c.length + '</td><td class="num">' + pct(cd.length ? cd.filter(onTime).length / cd.length : null) + '</td><td class="num">' + data.updates.filter(function (x) { return x.user_id === u.id && x.kind === 'update'; }).length + '</td>' +
+          '<td class="num">' + Object.keys(rd).length + '</td><td class="num">' + o.length + '</td><td class="num"' + (o.filter(isOverdue).length ? ' style="color:var(--red);font-weight:700"' : '') + '>' + o.filter(isOverdue).length + '</td></tr>';
+      }).join('') + '</tbody></table></div></div>';
+    // per site
+    h += '<div class="card print-block" style="margin-bottom:16px"><div class="card-head"><h3>By site / project</h3></div><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Site</th><th class="num">Created</th><th class="num">Completed</th><th class="num">Open now</th><th class="num">Overdue now</th><th>Overall progress</th></tr></thead><tbody>' +
+      S.projects.filter(function (p) { return S.tasks.some(function (t) { return t.project_id === p.id; }); }).map(function (p) {
+        var ts = all.filter(function (t) { return t.project_id === p.id && t.status !== 'Cancelled'; }), dn = ts.filter(isDone).length;
+        return '<tr><td><b>' + esc(p.name) + '</b></td><td class="num">' + created.filter(function (t) { return t.project_id === p.id; }).length + '</td><td class="num">' + completed.filter(function (t) { return t.project_id === p.id; }).length + '</td>' +
+          '<td class="num">' + ts.filter(isOpen).length + '</td><td class="num">' + ts.filter(isOverdue).length + '</td><td><div class="score"><div class="bar"><i style="width:' + (ts.length ? dn / ts.length * 100 : 0) + '%;background:var(--green)"></i></div><b>' + (ts.length ? Math.round(dn / ts.length * 100) : 0) + '%</b></div></td></tr>';
+      }).join('') + '</tbody></table></div></div>';
+    var taskTable = function (title, list, cols) {
+      if (!list.length) return '<div class="card print-block" style="margin-bottom:16px"><div class="card-head"><h3>' + title + ' (0)</h3></div><div class="empty">None.</div></div>';
+      return '<div class="card print-block" style="margin-bottom:16px"><div class="card-head"><h3>' + title + ' (' + list.length + ')</h3></div><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Code</th><th>Task</th><th>Site</th><th>Responsible</th>' + cols.map(function (c) { return '<th>' + c[0] + '</th>'; }).join('') + '</tr></thead><tbody>' +
+        list.map(function (t) { return '<tr><td class="code">' + esc(t.code) + '</td><td>' + esc(t.title) + (t.subcontractor_id ? '<div class="small muted">⚒ ' + esc(subname(t.subcontractor_id)) + '</div>' : '') + '</td><td>' + esc(pname(t.project_id)) + '</td><td>' + esc(uname(t.assignee)) + '</td>' + cols.map(function (c) { return '<td class="nowrap">' + c[1](t) + '</td>'; }).join('') + '</tr>'; }).join('') + '</tbody></table></div></div>';
+    };
+    h += taskTable('Completed in period', sortTasks(completed), [['Completed', function (t) { return fmtDT(t.completed_at); }], ['Time taken', function (t) { return dur(resolutionMs(t)); }], ['On time', function (t) { return onTime(t) ? '<span style="color:var(--green)">Yes</span>' : '<span style="color:var(--red)">Late ' + dur(ms(t.completed_at) - ms(t.due_at)) + '</span>'; }]]);
+    h += taskTable('Overdue right now', sortTasks(od), [['Target', function (t) { return fmtDT(t.due_at); }], ['Late by', function (t) { return '<span style="color:var(--red)">' + dur(now() - ms(t.due_at)) + '</span>'; }], ['Status', function (t) { return esc(t.status) + ' · ' + t.progress + '%'; }]]);
+    h += taskTable('New tasks created', sortTasks(created), [['Priority', function (t) { return esc(t.priority); }], ['Target', function (t) { return fmtDT(t.due_at); }], ['Status', function (t) { return esc(t.status); }]]);
+    if (emgR.length) h += taskTable('Emergencies raised', emgR, [['Raised', function (t) { return fmtDT(t.created_at); }], ['Response', function (t) { return dur(responseMs(t)); }], ['Status', function (t) { return esc(t.status); }]]);
+    if (taskRevs.length || seqRevs.length) {
+      h += '<div class="card print-block" style="margin-bottom:16px"><div class="card-head"><h3>Plan revisions (' + (taskRevs.length + seqRevs.length) + ')</h3></div><div class="tbl-wrap"><table class="tbl"><thead><tr><th>When</th><th>Task / site</th><th>Change</th><th>Reason</th><th>By</th></tr></thead><tbody>' +
+        taskRevs.concat(seqRevs).sort(function (a, b) { return a.at < b.at ? 1 : -1; }).map(function (r) {
+          var t = r.task_id ? task(r.task_id) : null;
+          return '<tr><td class="nowrap">' + fmtDT(r.at) + '</td><td>' + (t ? '<span class="code">' + esc(t.code) + '</span> ' + esc(t.title) : esc(pname(r.project_id)) + ' (sequence)') + '</td><td class="small"><b>' + esc(r.field) + ':</b> ' + esc(revVal(r.field, r.old_value)) + ' → ' + esc(revVal(r.field, r.new_value)) + '</td><td>' + esc(r.reason) + '</td><td>' + esc(uname(r.user_id)) + (r.approved_by ? '<div class="small muted">approved ' + esc(uname(r.approved_by)) + '</div>' : '') + '</td></tr>';
+        }).join('') + '</tbody></table></div></div>';
+    }
+    var hind = reports.filter(function (r) { return r.issues; });
+    if (hind.length) {
+      h += '<div class="card print-block" style="margin-bottom:16px"><div class="card-head"><h3>Hindrances reported (' + hind.length + ')</h3></div><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Date</th><th>Officer</th><th>Site</th><th>Hindrance</th></tr></thead><tbody>' +
+        hind.map(function (r) { return '<tr><td class="nowrap">' + fmtD(r.date) + '</td><td>' + esc(uname(r.user_id)) + '</td><td>' + esc(pname(r.project_id)) + '</td><td>' + esc(r.issues) + '</td></tr>'; }).join('') + '</tbody></table></div></div>';
+    }
+    if (decided.length) {
+      h += '<div class="card print-block" style="margin-bottom:16px"><div class="card-head"><h3>Approval decisions (' + decided.length + ')</h3></div><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Decided</th><th>Type</th><th>Item</th><th>Requested by</th><th>Decision</th></tr></thead><tbody>' +
+        decided.map(function (q) { return '<tr><td class="nowrap">' + fmtDT(q.decided_at) + '</td><td>' + esc(REQ_TYPE[q.type] || q.type) + '</td><td>' + esc(q.summary) + '</td><td>' + esc(uname(q.requested_by)) + '</td><td>' + esc(q.status) + ' by ' + esc(uname(q.decided_by)) + '</td></tr>'; }).join('') + '</tbody></table></div></div>';
+    }
+    var rds = (data.readings || []).slice().sort(function (a, b) { return a.date < b.date ? 1 : -1; });
+    if (rds.length) {
+      h += '<div class="card print-block" style="margin-bottom:16px"><div class="card-head"><h3>Readings &amp; activity (' + rds.length + ') · ' + rds.filter(function (x) { return x.recorded; }).length + ' recorded</h3></div><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Date</th><th>By</th><th>Site / sub-contractor</th><th>Work &amp; location</th><th class="num">Quantity</th><th>Details</th><th>Rec.</th></tr></thead><tbody>' +
+        rds.map(function (r) {
+          return '<tr><td class="nowrap">' + fmtD(r.date) + '</td><td>' + esc(uname(r.user_id)) + '</td><td>' + esc(pname(r.project_id)) + (r.subcontractor_id ? '<div class="small muted">⚒ ' + esc(subname(r.subcontractor_id)) + '</div>' : '') + '</td><td>' + esc(r.activity) + (r.location ? '<div class="small muted">' + esc(r.location) + (r.location_to ? ' → ' + esc(r.location_to) : '') + '</div>' : '') + '</td>' +
+            '<td class="num">' + (r.qty !== '' ? esc(r.qty) + ' ' + esc(r.unit) : '') + '</td><td>' + esc(r.details) + '</td><td>' + (r.recorded ? '✔' : '') + '</td></tr>';
+        }).join('') + '</tbody></table></div></div>';
+    }
+    h += '<div class="small muted print-foot">Royal Infra Projects · Internal document · generated from the Task Monitor</div>';
+    return h;
+  }
+
+  /* ================= visitor access ================= */
+  function viewAccess(v) {
+    var vs = (S.visitors || []).slice().sort(function (a, b) { return a.created_at < b.created_at ? 1 : -1; });
+    var pending = vs.filter(function (x) { return x.status === 'pending'; });
+    var active = vs.filter(function (x) { return x.status === 'active'; });
+    var past = vs.filter(function (x) { return x.status !== 'pending' && x.status !== 'active'; });
+    var link = location.origin + location.pathname;
+    var h = '<div class="page-head"><div><h2>Visitor Access</h2><div class="sub">View-only review access. Every visitor login must be approved here, and it ends when the visitor closes the tab or after ' + 12 + ' hours.</div></div><div class="spacer"></div><button class="btn" id="accRefresh">↻ Refresh</button></div>';
+    h += '<div class="card card-pad" style="margin-bottom:16px"><div class="row"><div class="grow"><b>Review link to share</b><div class="code" style="font-size:14px;margin-top:4px">' + esc(link) + '</div><div class="small muted">User ID: <b>visitor</b> · password as set (change it under Admin → Users). Visitors see Dashboard, Tasks, Emergency and Sequence Plan – read only.</div></div>' +
+      '<button class="btn sm" id="accCopy">Copy link</button><a class="btn sm" target="_blank" rel="noopener" href="https://wa.me/?text=' + encodeURIComponent('Royal Infra Projects – task status review\n' + link + '\nUser ID: visitor\n(Password shared separately. Access is approved per login.)') + '">Share on WhatsApp</a></div></div>';
+    h += '<div class="card" style="margin-bottom:16px"><div class="card-head"' + (pending.length ? ' style="background:var(--red-soft)"' : '') + '><h3>' + (pending.length ? '<span class="pulse"></span>' : '') + 'Waiting for approval (' + pending.length + ')</h3></div>' +
+      (pending.length ? pending.map(function (x) {
+        return '<div class="li" style="cursor:default"><div class="grow"><div><b>' + esc(x.name) + '</b></div><div class="small muted">Requested ' + rel(x.created_at) + ' · ' + fmtDT(x.created_at) + '</div></div>' +
+          '<div class="code-box sm">Code <b>' + esc(x.code) + '</b></div><button class="btn green sm" data-vok="' + esc(x.id) + '">Approve</button><button class="btn ghost-danger sm" data-vno="' + esc(x.id) + '">Reject</button></div>';
+      }).join('') : '<div class="empty">No one is waiting.</div>') + '</div>';
+    h += '<div class="card" style="margin-bottom:16px"><div class="card-head"><h3>Active visitors (' + active.length + ')</h3></div>' +
+      (active.length ? active.map(function (x) {
+        return '<div class="li" style="cursor:default"><div class="grow"><b>' + esc(x.name) + '</b><div class="small muted">Approved ' + fmtDT(x.approved_at) + ' · ends ' + fmtDT(x.expires_at) + ' or when the tab closes</div></div><button class="btn ghost-danger sm" data-vrev="' + esc(x.id) + '">Revoke now</button></div>';
+      }).join('') : '<div class="empty">No active visitors.</div>') + '</div>';
+    h += '<div class="card"><div class="card-head"><h3>Recent (3 days)</h3></div><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Visitor</th><th>Requested</th><th>Code</th><th>Result</th></tr></thead><tbody>' +
+      (past.length ? past.map(function (x) { return '<tr><td>' + esc(x.name) + '</td><td class="nowrap">' + fmtDT(x.created_at) + '</td><td class="code">' + esc(x.code) + '</td><td>' + esc(x.status) + (x.approved_at ? ' · ' + fmtDT(x.approved_at) : '') + '</td></tr>'; }).join('') : '<tr><td colspan="4" class="empty">Nothing yet.</td></tr>') + '</tbody></table></div></div>';
+    v.innerHTML = h;
+    $('#accRefresh').onclick = function () { api('state').then(render).catch(function (e) { toast(e.message, true); }); };
+    $('#accCopy').onclick = function () { try { navigator.clipboard.writeText(link).then(function () { toast('Link copied'); }); } catch (e) { toast(link); } };
+    var decide = function (id, decision, msg) { api('visitorDecision', { id: id, decision: decision }).then(function () { toast(msg); render(); }).catch(function (e) { toast(e.message, true); }); };
+    $$('[data-vok]', v).forEach(function (b) { b.onclick = function () { decide(b.getAttribute('data-vok'), 'approve', 'Visitor approved'); }; });
+    $$('[data-vno]', v).forEach(function (b) { b.onclick = function () { decide(b.getAttribute('data-vno'), 'reject', 'Visitor rejected'); }; });
+    $$('[data-vrev]', v).forEach(function (b) { b.onclick = function () { if (confirm('End this visitor\'s access now?')) decide(b.getAttribute('data-vrev'), 'revoke', 'Access revoked'); }; });
+  }
+
   /* ================= admin ================= */
   function viewAdmin(v) {
-    var h = '<div class="page-head"><div><h2>Admin</h2><div class="sub">Users, sites / projects and data export</div></div></div>';
-    h += '<div class="card" style="margin-bottom:16px"><div class="card-head"><h3>Users</h3><button class="btn sm primary" id="addUser">+ Add user</button></div><div class="tbl-wrap"><table class="tbl"><thead><tr><th>User ID</th><th>Name</th><th>Role</th><th>Designation</th><th>Phone</th><th>Status</th><th></th></tr></thead><tbody>' +
+    var h = '<div class="page-head"><div><h2>Admin</h2><div class="sub">Users, hierarchy, sites / projects and data export</div></div></div>';
+    h += '<div class="card card-pad" style="margin-bottom:16px"><h3 style="margin-bottom:8px">Hierarchy &amp; permissions</h3><div class="tbl-wrap"><table class="tbl compact"><thead><tr><th>Level</th><th>Role</th><th>Can do</th></tr></thead><tbody>' +
+      '<tr><td>1</td><td><b>Owner</b> · ' + esc(approverNames('owner')) + '</td><td>Plan &amp; execute everything, approve all requests, approve visitor logins, print summaries, manage users</td></tr>' +
+      '<tr><td>2</td><td><b>Manager</b> · ' + esc(approverNames('manager')) + '</td><td>Plan &amp; execute directly, sees everyone\'s calendar, approves sub-contractors &amp; sub-contractor work</td></tr>' +
+      '<tr><td>3</td><td><b>Planner</b> · ' + esc(S.users.filter(function (u) { return u.role === 'planner'; }).map(function (u) { return u.name; }).join(', ') || '—') + '</td><td>Proposes new tasks, edits, priority &amp; sequence changes → applied after Owner approval</td></tr>' +
+      '<tr><td>4</td><td><b>Execution</b> · ' + esc(S.users.filter(function (u) { return u.role === 'executor'; }).map(function (u) { return u.name; }).join(', ') || '—') + '</td><td>Executes own tasks, posts updates &amp; daily reports, raises emergencies, proposes sub-contractor work → Manager approval</td></tr>' +
+      '<tr><td>–</td><td><b>Visitor</b></td><td>View-only review; each login approved by the Owner under Visitor Access</td></tr></tbody></table></div></div>';
+    h += '<div class="card" style="margin-bottom:16px"><div class="card-head"><h3>Users</h3><button class="btn sm primary" id="addUser">+ Add user</button></div><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Name</th><th>Login</th><th>Role</th><th>WhatsApp</th><th>Status</th><th></th></tr></thead><tbody>' +
       S.users.map(function (u) {
-        return '<tr><td class="code">' + esc(u.id) + '</td><td><b>' + esc(u.name) + '</b></td><td><span class="b ' + (u.role === 'owner' ? 'b-role' : 'b-ip') + '">' + (u.role === 'owner' ? 'Owner / Planner' : 'Responsible Officer') + '</span></td><td>' + esc(u.title) + '</td><td>' + esc(u.phone) + '</td><td>' + (u.active ? 'Active' : '<span class="muted">Inactive</span>') + '</td><td class="right"><button class="btn sm" data-uedit="' + esc(u.id) + '">Edit</button></td></tr>';
+        return '<tr><td><div class="row" style="flex-wrap:nowrap;gap:8px"><img class="avatar sm" src="logo.png" alt=""><div><b>' + esc(u.name) + '</b><div class="small muted">' + esc(u.title) + '</div></div></div></td><td class="small">' + esc(u.login || u.id) + (u.email && u.email.toLowerCase() !== (u.login || '').toLowerCase() ? '<div class="muted">' + esc(u.email) + '</div>' : '') + '</td><td><span class="b ' + (u.role === 'owner' ? 'b-role' : u.role === 'visitor' ? 'b-ns' : 'b-ip') + '">' + esc(roleName(u.role)) + '</span></td><td class="nowrap">' + (u.phone ? esc(u.phone) : '<span class="muted">—</span>') + '</td><td>' + (u.active ? 'Active' : '<span class="muted">Inactive</span>') + '</td><td class="right"><button class="btn sm" data-uedit="' + esc(u.id) + '">Edit</button></td></tr>';
       }).join('') + '</tbody></table></div></div>';
+    h += '<div class="card card-pad" style="margin-bottom:16px"><h3 style="margin-bottom:8px">WhatsApp team group</h3><div class="row"><input type="text" id="waGroup" value="' + esc(groupLink()) + '" placeholder="https://chat.whatsapp.com/..." style="flex:1;min-width:240px"><button class="btn primary" id="waGroupSave">Save</button></div>' +
+      '<div class="small muted" style="margin-top:6px">Used by the “Team group” buttons. Stored in the Google Sheet, not in the public website files.</div></div>';
     h += '<div class="card" style="margin-bottom:16px"><div class="card-head"><h3>Sites / Projects</h3><button class="btn sm primary" id="addProj">+ Add site</button></div><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Name</th><th>Location</th><th class="num">Open tasks</th><th class="num">Total tasks</th><th>Status</th><th></th></tr></thead><tbody>' +
       S.projects.map(function (p) {
         var ts = S.tasks.filter(function (t) { return t.project_id === p.id; });
         return '<tr><td><b>' + esc(p.name) + '</b></td><td>' + esc(p.location) + '</td><td class="num">' + ts.filter(isOpen).length + '</td><td class="num">' + ts.length + '</td><td>' + (p.active ? 'Active' : '<span class="muted">Closed</span>') + '</td><td class="right"><button class="btn sm" data-pedit="' + esc(p.id) + '">Edit</button></td></tr>';
       }).join('') + '</tbody></table></div></div>';
     h += '<div class="card card-pad"><h3 style="margin-bottom:8px">Export &amp; backup</h3><div class="row"><button class="btn" id="exT">⇩ All tasks (CSV)</button><button class="btn" id="exR">⇩ All daily reports (CSV)</button></div>' +
-      '<p class="small muted" style="margin:10px 0 0">' + (DEMO ? 'Running in <b>demo mode</b> (browser storage only). <button class="btn sm" id="resetDemo">Reset demo data</button>' : 'Live data is stored in your Google Sheet; it is backed up automatically by Google Drive version history.') + '</p></div>';
+      '<p class="small muted" style="margin:10px 0 0">' + (DEMO ? 'Running in <b>demo mode</b> (browser storage only). <button class="btn sm" id="resetDemo">Reset demo data</button>' : 'Live data is stored in your Google Sheet; Google Drive keeps its version history.') + '</p></div>';
     v.innerHTML = h;
     $('#addUser').onclick = function () { userForm(null); };
+    $('#waGroupSave').onclick = function () { api('saveSettings', { wa_group: $('#waGroup').value }).then(function () { toast('Group link saved'); }).catch(function (e) { toast(e.message, true); }); };
     $('#addProj').onclick = function () { projectForm(null); };
     $$('[data-uedit]', v).forEach(function (b) { b.onclick = function () { userForm(user(b.getAttribute('data-uedit'))); }; });
     $$('[data-pedit]', v).forEach(function (b) { b.onclick = function () { projectForm(project(b.getAttribute('data-pedit'))); }; });
@@ -842,19 +1339,20 @@
     $('#exR').onclick = function () { exportReports(S.reports); };
     if ($('#resetDemo')) $('#resetDemo').onclick = function () {
       if (!confirm('Erase all demo data in this browser and start fresh?')) return;
-      Object.keys(Core.TABLES).forEach(function (t) { lsSet('rip_demo_' + t, null); });
-      demoSeed(); localLogout();
+      demoReset(); demoSeed(); localLogout();
     };
   }
   function userForm(u) {
-    var isNew = !u; u = u || { role: 'officer', active: true };
+    var isNew = !u; u = u || { role: 'executor', active: true };
     openModal({
       title: isNew ? 'Add user' : 'Edit user ' + esc(u.id),
-      body: '<div class="grid2"><label class="f"><span class="req">User ID (login)</span><input type="text" name="id" value="' + esc(u.id) + '"' + (isNew ? '' : ' readonly') + ' autocapitalize="off"></label>' +
+      body: '<div class="grid2"><label class="f"><span class="req">Short ID (internal)</span><input type="text" name="id" value="' + esc(u.id) + '"' + (isNew ? '' : ' readonly') + ' autocapitalize="off"></label>' +
         '<label class="f"><span class="req">Full name</span><input type="text" name="name" value="' + esc(u.name) + '"></label></div>' +
-        '<div class="grid2"><label class="f"><span>Role</span><select name="role">' + opts([{ v: 'officer', l: 'Responsible Officer' }, { v: 'owner', l: 'Owner / Planner (full access)' }], u.role) + '</select></label>' +
+        '<div class="grid2"><label class="f"><span>Login (what they type as User ID – usually email)</span><input type="text" name="login" value="' + esc(u.login || (isNew ? '' : u.id)) + '" autocapitalize="off" spellcheck="false" placeholder="name@gmail.com"></label>' +
+        '<label class="f"><span>Email(s) – extra emails also work for login, separate with commas</span><input type="text" name="email" value="' + esc(u.email) + '" placeholder="a@gmail.com, b@gmail.com"></label></div>' +
+        '<div class="grid2"><label class="f"><span>Role</span><select name="role">' + opts(Object.keys(S.roles || Core.ROLES).map(function (r) { return { v: r, l: roleName(r) }; }), u.role) + '</select></label>' +
         '<label class="f"><span>Designation</span><input type="text" name="title" value="' + esc(u.title) + '" placeholder="e.g. Site Engineer"></label></div>' +
-        '<div class="grid2"><label class="f"><span>Phone</span><input type="text" name="phone" value="' + esc(u.phone) + '"></label>' +
+        '<div class="grid2"><label class="f"><span>WhatsApp number</span><input type="text" name="phone" value="' + esc(u.phone) + '" placeholder="+91 98XXXXXXXX"></label>' +
         '<label class="f"><span class="' + (isNew ? 'req' : '') + '">' + (isNew ? 'Password (min 6)' : 'Reset password (leave blank to keep)') + '</span><input type="text" name="password" autocomplete="off"></label></div>' +
         (isNew ? '' : '<label class="chk"><input type="checkbox" name="active"' + (u.active ? ' checked' : '') + '> Active (untick to block login)</label>'),
       onSubmit: function (d) { d.isNew = isNew; if (isNew) d.active = true; return api('saveUser', d).then(function () { toast('User saved'); }); }
@@ -864,7 +1362,7 @@
     var isNew = !p; p = p || { active: true };
     openModal({
       title: isNew ? 'Add site / project' : 'Edit site',
-      body: '<label class="f"><span class="req">Name</span><input type="text" name="name" value="' + esc(p.name) + '" placeholder="e.g. NH-48 Bridge Package 3"></label>' +
+      body: '<label class="f"><span class="req">Name</span><input type="text" name="name" value="' + esc(p.name) + '" placeholder="e.g. 66kV Substation – Sanand"></label>' +
         '<label class="f"><span>Location</span><input type="text" name="location" value="' + esc(p.location) + '"></label>' +
         (isNew ? '' : '<label class="chk"><input type="checkbox" name="active"' + (p.active ? ' checked' : '') + '> Active (untick when the site is closed)</label>'),
       onSubmit: function (d) { if (!isNew) d.id = p.id; else d.active = true; return api('saveProject', d).then(function () { toast('Site saved'); }); }
@@ -881,10 +1379,10 @@
   }
   function hrs(x) { return x == null ? '' : (x / 3600e3).toFixed(1); }
   function exportTasks(list) {
-    csv('tasks-' + todayStr() + '.csv', [['Code', 'Seq', 'Site', 'Title', 'Category', 'Priority', 'Responsible', 'Status', 'Progress %', 'Depends on', 'Planned start', 'Target', 'Assigned at', 'Acknowledged at', 'Started at', 'Completed at', 'Verified at', 'Verified by', 'Response (h)', 'Resolution (h)', 'On time', 'Overdue now', 'Revision', 'Created by', 'Description', 'Resolution notes']].concat(
+    csv('tasks-' + todayStr() + '.csv', [['Code', 'Seq', 'Site', 'Title', 'Category', 'Priority', 'Responsible', 'Sub-contractor', 'Status', 'Progress %', 'Depends on', 'Planned start', 'Target', 'Assigned at', 'Acknowledged at', 'Started at', 'Completed at', 'Verified at', 'Verified by', 'Response (h)', 'Resolution (h)', 'On time', 'Overdue now', 'Revision', 'Created by', 'Description', 'Resolution notes']].concat(
       list.map(function (t) {
         var d = t.depends_on ? task(t.depends_on) : null;
-        return [t.code, t.seq, pname(t.project_id), t.title, t.category, t.priority, uname(t.assignee), t.status, t.progress, d ? d.code : '', fmtDT(t.planned_start), fmtDT(t.due_at), fmtDT(t.assigned_at), fmtDT(t.acknowledged_at), fmtDT(t.started_at), fmtDT(t.completed_at), fmtDT(t.verified_at), t.verified_by ? uname(t.verified_by) : '', hrs(responseMs(t)), hrs(resolutionMs(t)), isDone(t) ? (onTime(t) ? 'Yes' : 'No') : '', isOverdue(t) ? 'Yes' : '', t.revision, uname(t.created_by), t.description, t.resolution];
+        return [t.code, t.seq, pname(t.project_id), t.title, t.category, t.priority, uname(t.assignee), subname(t.subcontractor_id), t.status, t.progress, d ? d.code : '', fmtDT(t.planned_start), fmtDT(t.due_at), fmtDT(t.assigned_at), fmtDT(t.acknowledged_at), fmtDT(t.started_at), fmtDT(t.completed_at), fmtDT(t.verified_at), t.verified_by ? uname(t.verified_by) : '', hrs(responseMs(t)), hrs(resolutionMs(t)), isDone(t) ? (onTime(t) ? 'Yes' : 'No') : '', isOverdue(t) ? 'Yes' : '', t.revision, uname(t.created_by), t.description, t.resolution];
       })));
   }
   function exportReports(list) {
@@ -892,16 +1390,406 @@
       list.map(function (r) { return [r.date, uname(r.user_id), pname(r.project_id), r.work_done, r.manpower, r.materials, r.issues, r.next_plan, r.weather, fmtDT(r.created_at)]; })));
   }
 
-  /* ================= boot ================= */
-  window.addEventListener('hashchange', function () { if (S) { closeAllModals(); render(); } });
-  setInterval(function () {
+  /* ================= WhatsApp sharing & broadcast ================= */
+  function waNum(p) {
+    var d = String(p || '').replace(/[^0-9]/g, '');
+    if (d.indexOf('00') === 0) d = d.slice(2);
+    if (d.length === 10) d = '91' + d;
+    return d.length >= 11 ? d : '';
+  }
+  function waLink(num, text) { return 'https://wa.me/' + num + '?text=' + encodeURIComponent(text || ''); }
+  function groupLink() { return ((S && S.settings) || {}).wa_group || ''; }
+  function appUrl() { return location.origin + location.pathname; }
+  function legacyCopy(text) {
+    var ta = document.createElement('textarea'); ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); } catch (e) { } ta.remove();
+  }
+  function copyText(text) {
+    try { if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(text).catch(function () { legacyCopy(text); }); return; } } catch (e) { }
+    legacyCopy(text);
+  }
+  function waContacts() {
+    var list = [];
+    staff().forEach(function (u) { var n = waNum(u.phone); if (n && u.id !== me().id) list.push({ key: 'u:' + u.id, name: u.name, sub: roleName(u.role), phone: u.phone, num: n }); });
+    S.subcontractors.forEach(function (x) { var n = waNum(x.phone); if (n && x.status === 'approved' && x.active) list.push({ key: 's:' + x.id, name: x.name, sub: 'Sub-contractor' + (x.trade ? ' · ' + x.trade : ''), phone: x.phone, num: n }); });
+    return list;
+  }
+  function recipientsHtml(sug) {
+    var contacts = waContacts().sort(function (a, b) { return (sug.indexOf(b.key) >= 0) - (sug.indexOf(a.key) >= 0); });
+    var gl = groupLink();
+    return '<div class="row" style="margin-bottom:8px">' +
+      (gl ? '<button type="button" class="btn green" data-sh="group">👥 Team group – copy &amp; open</button>' : '') +
+      '<button type="button" class="btn" data-sh="copy">Copy message</button></div>' +
+      (gl ? '<div class="small muted" style="margin:0 0 10px">WhatsApp cannot pre-fill a group message: the text is copied and the group opens – just paste and send.</div>' : '<div class="small muted" style="margin:0 0 10px">Owner can add the team group link under Admin.</div>') +
+      '<div class="section-t">Send to a person</div>' + (contacts.length ? contacts.map(function (c) {
+        return '<div class="li" style="cursor:default' + (sug.indexOf(c.key) >= 0 ? ';background:var(--gold-soft)' : '') + '"><img class="avatar sm" src="logo.png" alt=""><div class="grow"><b>' + esc(c.name) + '</b>' +
+          (sug.indexOf(c.key) >= 0 ? ' <span class="b b-role">suggested</span>' : '') + '<div class="small muted">' + esc(c.sub) + ' · ' + esc(c.phone) + '</div></div><button type="button" class="btn sm green" data-wa-to="' + esc(c.num) + '">✆ WhatsApp</button></div>';
+      }).join('') : '<div class="empty">No WhatsApp numbers saved yet – add them in Admin → Users and in Sub-contractors.</div>') +
+      '<div class="row" style="margin-top:10px"><input type="text" data-sh-other placeholder="Any other number, e.g. 98XXXXXXXX" style="flex:1;min-width:180px"><button type="button" class="btn sm" data-sh="other">✆ WhatsApp</button></div>';
+  }
+  function bindRecipients(root, getMsg) {
+    var g = $('[data-sh=group]', root);
+    if (g) g.onclick = function () { copyText(getMsg()); window.open(groupLink(), '_blank', 'noopener'); toast('Message copied – paste it in the group and send'); };
+    $('[data-sh=copy]', root).onclick = function () { copyText(getMsg()); toast('Message copied'); };
+    $$('[data-wa-to]', root).forEach(function (b) { b.onclick = function () { window.open(waLink(b.getAttribute('data-wa-to'), getMsg()), '_blank', 'noopener'); }; });
+    $('[data-sh=other]', root).onclick = function () {
+      var n = waNum($('[data-sh-other]', root).value);
+      if (!n) { toast('Enter a valid WhatsApp number', true); return; }
+      window.open(waLink(n, getMsg()), '_blank', 'noopener');
+    };
+  }
+  function openShare(o) {
+    var body = '<label class="f"><span>Message – you can edit it before sending</span><textarea data-sh-msg rows="11">' + esc(o.text) + '</textarea></label>' + recipientsHtml(o.suggest || []);
+    var m = openModal({ title: o.title, body: body, foot: false, wide: true, noFocus: true });
+    bindRecipients(m.el, function () { return $('[data-sh-msg]', m.el).value; });
+  }
+  function taskMsg(t, head) {
+    var L = [], dep = t.depends_on ? task(t.depends_on) : null;
+    L.push((t.priority === 'Emergency' ? '🚨 *EMERGENCY* ' : '📋 ') + '*' + t.code + ': ' + t.title + '*' + (head ? '  (' + head + ')' : ''));
+    L.push('Site: ' + pname(t.project_id));
+    L.push('Responsible: ' + uname(t.assignee));
+    if (t.subcontractor_id) L.push('Sub-contractor: ' + subname(t.subcontractor_id));
+    L.push('Priority: ' + t.priority + ' | Status: ' + t.status + ' (' + t.progress + '%)');
+    if (t.planned_start) L.push('Start: ' + fmtDT(t.planned_start));
+    if (t.due_at) L.push('Target: ' + fmtDT(t.due_at));
+    if (dep) L.push('After: ' + dep.code + ' ' + dep.title);
+    if (t.description) L.push('', t.description);
+    L.push('', 'Update status: ' + appUrl(), '– Royal Infra Projects');
+    return L.join('\n');
+  }
+  function taskShare(t, head) {
+    return { title: '✆ Send on WhatsApp · ' + t.code, text: taskMsg(t, head), suggest: ['u:' + t.assignee].concat(t.subcontractor_id ? ['s:' + t.subcontractor_id] : []) };
+  }
+  function planMsg(pid) {
+    var L = ['📍 *Work plan – ' + pname(pid) + '*  (' + df.format(new Date()) + ')'];
+    S.tasks.filter(function (t) { return t.project_id === pid && t.status !== 'Cancelled'; }).sort(function (a, b) { return a.seq - b.seq; }).forEach(function (t, i) {
+      L.push((i + 1) + '. ' + (isDone(t) ? '✅ ' : t.priority === 'Emergency' ? '🚨 ' : '') + t.code + ' ' + t.title + ' – ' + uname(t.assignee) + (t.subcontractor_id ? ' / ' + subname(t.subcontractor_id) : '') +
+        (t.due_at && isOpen(t) ? ' – by ' + fmtDT(t.due_at) : '') + ' [' + t.status + ']');
+    });
+    if (L.length === 1) L.push('No tasks yet.');
+    L.push('', appUrl(), '– Royal Infra Projects');
+    return L.join('\n');
+  }
+  function workLines(L, list) {
+    var b = buckets(list);
+    b.overdue.forEach(function (t) { L.push('⚠ ' + t.code + ' ' + t.title + ' (overdue ' + dur(now() - ms(t.due_at)) + ')'); });
+    b.today.forEach(function (t) { L.push('• ' + t.code + ' ' + t.title + (t.due_at ? ' – by ' + fmtDT(t.due_at) : '')); });
+    b.upcoming.forEach(function (t) { L.push('› ' + t.code + ' ' + t.title + ' – ' + fmtDT(t.due_at)); });
+    return b.overdue.length + b.today.length + b.upcoming.length;
+  }
+  function workMsg(uid) {
+    var L = ['👷 *Work for ' + uname(uid) + '* – ' + df.format(new Date()), '(⚠ overdue · • today · › next 7 days)'];
+    if (!workLines(L, S.tasks.filter(function (t) { return t.assignee === uid; }))) L.push('', 'No open work. 👍');
+    L.push('', appUrl(), '– Royal Infra Projects');
+    return L.join('\n');
+  }
+  function subMsg(sid) {
+    var x = sub(sid), L = ['⚒ *Work plan for ' + (x ? x.name : 'Sub-contractor') + '* – ' + df.format(new Date())];
+    var ts = S.tasks.filter(function (t) { return t.subcontractor_id === sid && isOpen(t); });
+    if (!workLines(L, ts)) L.push('', 'No open work.');
+    if (x && x.supervisor) L.push('', 'Supervisor: ' + uname(x.supervisor));
+    L.push('', '– Royal Infra Projects');
+    return L.join('\n');
+  }
+  function digestToday() {
+    var L = ['📣 *Royal Infra Projects – plan for ' + df.format(new Date()) + '*', '(⚠ overdue · • today · › next 7 days)'], any = false;
+    staff().forEach(function (u) {
+      var tmp = []; if (workLines(tmp, S.tasks.filter(function (t) { return t.assignee === u.id; }))) { any = true; L.push('', '👷 *' + u.name + '*'); tmp.forEach(function (x) { L.push(x); }); }
+    });
+    if (!any) L.push('', 'No open work. 👍');
+    L.push('', appUrl());
+    return L.join('\n');
+  }
+  function digestEmergency() {
+    var em = sortTasks(S.tasks.filter(function (t) { return t.priority === 'Emergency' && isOpen(t); }));
+    var L = ['🚨 *Open emergencies – ' + df.format(new Date()) + '*'];
+    if (!em.length) L.push('', 'None. 👍');
+    em.forEach(function (t) { L.push('', '*' + t.code + ' ' + t.title + '*', pname(t.project_id) + ' · ' + uname(t.assignee) + ' · ' + t.status + ' (' + t.progress + '%)' + (t.acknowledged_at ? '' : ' · NOT ACKNOWLEDGED') + ' · open ' + dur(now() - ms(t.created_at))); });
+    L.push('', appUrl());
+    return L.join('\n');
+  }
+  function digestOverdue() {
+    var od = sortTasks(S.tasks.filter(isOverdue));
+    var L = ['⚠ *Overdue tasks – ' + df.format(new Date()) + '*'];
+    if (!od.length) L.push('', 'Nothing overdue. 👍');
+    od.forEach(function (t) { L.push('', '*' + t.code + ' ' + t.title + '*', pname(t.project_id) + ' · ' + uname(t.assignee) + ' · late by ' + dur(now() - ms(t.due_at)) + ' · ' + t.status + ' (' + t.progress + '%)'); });
+    L.push('', appUrl());
+    return L.join('\n');
+  }
+  function bcText(b) {
+    if (b.tpl === 'emergency') return digestEmergency();
+    if (b.tpl === 'overdue') return digestOverdue();
+    if (b.tpl === 'site') return planMsg(b.project);
+    if (b.tpl === 'custom') return '📣 *Royal Infra Projects*\n\n';
+    return digestToday();
+  }
+  function viewBroadcast(v) {
+    var b = ui.bc;
+    if (!b.project || !project(b.project)) { var ap = activeProjects(); b.project = (ap[ap.length - 1] || S.projects[0] || {}).id; }
+    if (b.text === '') b.text = bcText(b);
+    var h = '<div class="page-head"><div><h2>WhatsApp Broadcast</h2><div class="sub">Pick what to send, edit the message, then send it to the team group or to people in one click.</div></div></div>';
+    h += '<div class="cols"><div class="card card-pad"><div class="grid2"><label class="f"><span>What to send</span><select id="bcTpl">' + opts([
+      { v: 'today', l: 'Today\'s plan – everyone' }, { v: 'emergency', l: 'Open emergencies' }, { v: 'overdue', l: 'Overdue tasks' }, { v: 'site', l: 'Work plan of a site' }, { v: 'custom', l: 'Custom message' }], b.tpl) + '</select></label>' +
+      (b.tpl === 'site' ? '<label class="f"><span>Site</span><select id="bcSite">' + opts(S.projects.map(function (p) { return { v: p.id, l: p.name }; }), b.project) + '</select></label>' : '<div></div>') + '</div>' +
+      '<label class="f"><span>Message – you can edit it</span><textarea id="bcText" rows="16">' + esc(b.text) + '</textarea></label>' +
+      '<button class="btn sm" id="bcRegen">↻ Refresh from latest data</button></div>' +
+      '<div class="card card-pad">' + recipientsHtml([]) + '</div></div>';
+    v.innerHTML = h;
+    $('#bcTpl').onchange = function () { b.tpl = this.value; b.text = ''; viewBroadcast(v); };
+    if ($('#bcSite')) $('#bcSite').onchange = function () { b.project = this.value; b.text = ''; viewBroadcast(v); };
+    $('#bcText').oninput = function () { b.text = this.value; };
+    $('#bcRegen').onclick = function () { b.text = ''; viewBroadcast(v); };
+    bindRecipients(v, function () { return $('#bcText').value; });
+  }
+
+  /* ================= readings / activity log (with photos) ================= */
+  var imgCache = {};
+  var ACTIVITIES = ['Cable laying – HDD', 'Cable laying – open trench', 'Overhead line work', 'Switch / tapping work', 'Pole erection', 'Earthing', 'Civil work', 'Testing / commissioning', 'Survey / marking', 'Material received', 'Other'];
+  var UNITS = ['m', 'nos', 'kg', 'loop', 'pole', 'set', 'sqm', 'cum'];
+  function imgsOf(r) { try { var a = JSON.parse(r.images || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; } }
+  function loadImages(ids) {
+    var need = ids.filter(function (i) { return i && !imgCache[i]; }), chunks = [];
+    for (var i = 0; i < need.length; i += 12) chunks.push(need.slice(i, i + 12));
+    return chunks.reduce(function (p, c) {
+      return p.then(function () { return api('getImages', { ids: c }, true).then(function (r) { for (var k in r.images) imgCache[k] = r.images[k]; }); });
+    }, Promise.resolve());
+  }
+  function viaImg(file) {
+    return new Promise(function (res, rej) {
+      var u = URL.createObjectURL(file), im = new Image();
+      im.onload = function () { URL.revokeObjectURL(u); res(im); };
+      im.onerror = function () { URL.revokeObjectURL(u); rej(new Error('Could not read this photo')); };
+      im.src = u;
+    });
+  }
+  function loadBitmap(file) { return window.createImageBitmap ? createImageBitmap(file).catch(function () { return viaImg(file); }) : viaImg(file); }
+  function shrink(bmp, maxDim, q) {
+    var k = Math.min(1, maxDim / Math.max(bmp.width, bmp.height)), c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(bmp.width * k)); c.height = Math.max(1, Math.round(bmp.height * k));
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    return c.toDataURL('image/jpeg', q);
+  }
+  function processPhoto(file) {
+    if (!/^image\//.test(file.type)) return Promise.reject(new Error('Please choose a photo (image file)'));
+    return loadBitmap(file).then(function (bmp) {
+      var thumb = shrink(bmp, 240, 0.6);
+      return { full: shrink(bmp, 1280, 0.72).split(',')[1], thumb: thumb.split(',')[1], preview: thumb };
+    });
+  }
+  function openPhoto(im) {
+    var m = openModal({ title: 'Photo', body: '<div class="photo-box"><div class="muted">Loading…</div></div>', foot: false, wide: true, noFocus: true });
+    loadImages([im.f]).then(function () { var b = $('.photo-box', m.el); if (b) b.innerHTML = imgCache[im.f] ? '<img src="' + imgCache[im.f] + '" alt="Reading photo">' : '<div class="muted">Photo not available</div>'; })
+      .catch(function (e) { var b = $('.photo-box', m.el); if (b) b.textContent = e.message; });
+  }
+  function readingMsg(r) {
+    var L = ['📊 *Reading / activity – ' + fmtD(r.date) + '*', 'Site: ' + pname(r.project_id), 'By: ' + uname(r.user_id)];
+    if (r.subcontractor_id) L.push('Sub-contractor: ' + subname(r.subcontractor_id));
+    if (r.activity) L.push('Work: ' + r.activity);
+    if (r.location) L.push('Location: ' + r.location + (r.location_to ? ' → ' + r.location_to : ''));
+    if (r.from_val !== '' || r.to_val !== '') L.push('Reading: ' + r.from_val + ' → ' + r.to_val + (r.unit ? ' ' + r.unit : '') + (r.qty !== '' ? '  = ' + r.qty + (r.unit ? ' ' + r.unit : '') : ''));
+    else if (r.qty !== '') L.push('Quantity: ' + r.qty + (r.unit ? ' ' + r.unit : ''));
+    if (r.details) L.push('', r.details);
+    var n = imgsOf(r).length; if (n) L.push('', '📷 ' + n + ' photo' + (n > 1 ? 's' : '') + ' in the app');
+    L.push('', '– Royal Infra Projects');
+    return L.join('\n');
+  }
+
+  function readingForm(r) {
+    var isNew = !r; r = r || {};
+    var projects = activeProjects();
+    var pid = r.project_id || ui.reads.project || (projects[projects.length - 1] || {}).id;
+    var keep = imgsOf(r), added = [];
+    var subs = approvedSubs(); if (r.subcontractor_id && !subs.some(function (x) { return x.id === r.subcontractor_id; }) && sub(r.subcontractor_id)) subs = subs.concat([sub(r.subcontractor_id)]);
+    var taskOpts = function (p) {
+      return opts(S.tasks.filter(function (t) { return t.project_id === p && t.status !== 'Cancelled'; }).sort(function (a, b) { return a.seq - b.seq; }).map(function (t) { return { v: t.id, l: t.code + ' – ' + t.title }; }), r.task_id, '— not linked to a task —');
+    };
+    var m = openModal({
+      title: isNew ? 'Add reading / activity' : 'Edit reading / activity',
+      wide: true,
+      body: '<div class="grid3"><label class="f"><span class="req">Date</span><input type="date" name="date" value="' + esc(r.date || todayStr()) + '" max="' + todayStr(1) + '"></label>' +
+        '<label class="f"><span class="req">Site / Project</span><select name="project_id" id="rdProject">' + opts(projects.map(function (p) { return { v: p.id, l: p.name }; }), pid) + '</select></label>' +
+        '<label class="f"><span>Sub-contractor</span><select name="subcontractor_id">' + opts(subs.map(function (x) { return { v: x.id, l: x.name + (x.trade ? ' – ' + x.trade : '') }; }), r.subcontractor_id, '— own team —') + '</select></label></div>' +
+        '<div class="grid2"><label class="f"><span>Work / activity</span><input type="text" name="activity" list="rdActs" maxlength="80" value="' + esc(r.activity) + '" placeholder="e.g. Cable laying – HDD"><datalist id="rdActs">' + ACTIVITIES.map(function (a) { return '<option value="' + esc(a) + '">'; }).join('') + '</datalist></label>' +
+        '<label class="f"><span>Linked task (optional)</span><select name="task_id" id="rdTask">' + taskOpts(pid) + '</select></label></div>' +
+        '<div class="grid2"><label class="f"><span>Location / from</span><input type="text" name="location" maxlength="160" value="' + esc(r.location) + '" placeholder="e.g. Location A"></label>' +
+        '<label class="f"><span>To (optional)</span><input type="text" name="location_to" maxlength="160" value="' + esc(r.location_to) + '" placeholder="e.g. Location B"></label></div>' +
+        '<div class="grid3"><label class="f"><span>Reading from</span><input type="number" step="any" name="from_val" id="rdFrom" value="' + esc(r.from_val) + '" placeholder="0"></label>' +
+        '<label class="f"><span>Reading to</span><input type="number" step="any" name="to_val" id="rdTo" value="' + esc(r.to_val) + '" placeholder="240"></label>' +
+        '<label class="f"><span>Unit</span><input type="text" name="unit" list="rdUnits" maxlength="20" value="' + esc(r.unit) + '" placeholder="m / nos"><datalist id="rdUnits">' + UNITS.map(function (a) { return '<option value="' + esc(a) + '">'; }).join('') + '</datalist></label></div>' +
+        '<div class="small muted" id="rdQty" style="margin:-6px 0 12px"></div>' +
+        '<label class="f"><span>Details</span><textarea name="details" rows="3" placeholder="e.g. 6 Open + 10 Loop · AB switch &amp; tapping added at X">' + esc(r.details) + '</textarea></label>' +
+        '<div class="f"><span style="display:block;font-size:12px;font-weight:600;color:#344054;margin-bottom:4px">Photos (up to 6)</span><div class="thumbs" id="rdThumbs"></div>' +
+        '<input type="file" id="rdFile" accept="image/*" multiple></div>',
+      submit: isNew ? 'Save reading' : 'Save changes',
+      onOpen: function (mm) {
+        var paint = function () {
+          var h = keep.map(function (im, i) { return '<div class="th-wrap"><img class="th" src="' + (imgCache[im.t] || 'logo.png') + '" alt=""><button type="button" class="th-x" data-rmk="' + i + '" aria-label="Remove photo">×</button></div>'; }).join('') +
+            added.map(function (ph, i) { return '<div class="th-wrap"><img class="th" src="' + ph.preview + '" alt=""><button type="button" class="th-x" data-rma="' + i + '" aria-label="Remove photo">×</button></div>'; }).join('');
+          $('#rdThumbs', mm.el).innerHTML = h;
+          $$('[data-rmk]', mm.el).forEach(function (b) { b.onclick = function () { keep.splice(+b.getAttribute('data-rmk'), 1); paint(); }; });
+          $$('[data-rma]', mm.el).forEach(function (b) { b.onclick = function () { added.splice(+b.getAttribute('data-rma'), 1); paint(); }; });
+        };
+        var qty = function () {
+          var f = $('#rdFrom', mm.el).value, t = $('#rdTo', mm.el).value, u = $('[name=unit]', mm.el).value;
+          $('#rdQty', mm.el).innerHTML = (f !== '' && t !== '' && isFinite(+f) && isFinite(+t)) ? 'Quantity = <b>' + (Math.round(Math.abs(t - f) * 1000) / 1000) + (u ? ' ' + esc(u) : '') + '</b>' : 'Enter "from" and "to" readings to calculate the quantity automatically.';
+        };
+        ['#rdFrom', '#rdTo'].forEach(function (s) { $(s, mm.el).oninput = qty; }); $('[name=unit]', mm.el).oninput = qty; qty();
+        $('#rdProject', mm.el).onchange = function () { $('#rdTask', mm.el).innerHTML = taskOpts(this.value); };
+        $('#rdFile', mm.el).onchange = function () {
+          var files = Array.prototype.slice.call(this.files || []), inp = this;
+          var room = 6 - keep.length - added.length;
+          if (files.length > room) { toast('Only ' + Math.max(room, 0) + ' more photo(s) can be added', true); files = files.slice(0, Math.max(room, 0)); }
+          files.reduce(function (p, f) { return p.then(function () { return processPhoto(f).then(function (ph) { added.push(ph); paint(); }); }); }, Promise.resolve())
+            .catch(function (e) { toast(e.message, true); }).then(function () { inp.value = ''; });
+        };
+        paint();
+        if (keep.length) loadImages(keep.map(function (im) { return im.t; })).then(function () { if ($('#rdThumbs', mm.el)) paint(); }).catch(function () { });
+      },
+      onSubmit: function (d) {
+        d.images = keep.slice(); if (!isNew) d.id = r.id;
+        var chain = Promise.resolve();
+        added.forEach(function (ph, i) {
+          chain = chain.then(function () {
+            if (ph.id) { d.images.push(ph.id); return; }
+            toast('Uploading photo ' + (i + 1) + ' of ' + added.length + '…');
+            return api('uploadImage', { mime: 'image/jpeg', full: ph.full, thumb: ph.thumb }).then(function (x) { ph.id = x.image; d.images.push(x.image); });
+          });
+        });
+        return chain.then(function () { return api('saveReading', d); }).then(function () { toast(isNew ? 'Reading saved' : 'Reading updated'); });
+      }
+    });
+  }
+
+  function viewReadings(v) {
+    var f = ui.reads, top = isTop(), plan = canPlan();
+    var list = S.readings.filter(function (r) {
+      if (f.who && r.user_id !== f.who) return false;
+      if (f.project && r.project_id !== f.project) return false;
+      if (f.sub && r.subcontractor_id !== f.sub) return false;
+      if (f.from && r.date < f.from) return false;
+      if (f.to && r.date > f.to) return false;
+      if (top && f.rec === 'no' && r.recorded) return false;
+      if (top && f.rec === 'yes' && !r.recorded) return false;
+      if (f.q) { var q = f.q.toLowerCase(); if ((r.activity + ' ' + r.location + ' ' + r.location_to + ' ' + r.details + ' ' + subname(r.subcontractor_id)).toLowerCase().indexOf(q) < 0) return false; }
+      return true;
+    }).sort(function (a, b) { return a.date < b.date ? 1 : a.date > b.date ? -1 : (a.at < b.at ? 1 : -1); });
+    var totals = {}; list.forEach(function (r) { if (r.qty !== '' && r.unit) totals[r.unit] = (totals[r.unit] || 0) + Number(r.qty); });
+    var subs = S.subcontractors.filter(function (x) { return x.status === 'approved'; });
+    var h = '<div class="page-head"><div><h2>Readings &amp; Activity</h2><div class="sub">' + (plan ? 'Site readings, quantities and photos logged by the team and sub-contractors.' : 'Log what you did or captured with sub-contractors – readings, quantities and photos.') + '</div></div><div class="spacer"></div>' +
+      (plan ? '<button class="btn" id="csvRd">⇩ Export CSV</button>' : '') + '<button class="btn primary" id="addRd">+ Add reading</button></div>';
+    var nSelects = 1 + (plan ? 2 : 0) + (top ? 1 : 0);
+    h += '<div class="card"><div class="filters" style="grid-template-columns:2fr repeat(' + nSelects + ', 1fr) auto">' +
+      '<input class="search" type="search" id="rq" placeholder="Search work, location, details…" value="' + esc(f.q) + '">' +
+      (plan ? '<select id="rw">' + opts(staff().map(function (u) { return { v: u.id, l: u.name }; }), f.who, 'All officers') + '</select>' : '') +
+      '<select id="rp">' + opts(S.projects.map(function (p) { return { v: p.id, l: p.name }; }), f.project, 'All sites') + '</select>' +
+      (plan ? '<select id="rsub">' + opts(subs.map(function (x) { return { v: x.id, l: x.name }; }), f.sub, 'All sub-contractors') + '</select>' : '') +
+      (top ? '<select id="rrec">' + opts([{ v: 'no', l: 'Not yet recorded' }, { v: 'yes', l: 'Recorded by me' }], f.rec, 'Recorded or not') + '</select>' : '') +
+      '<button class="btn sm" id="rclr">Clear</button></div>' +
+      '<div class="filters" style="grid-template-columns:auto auto 1fr;border-top:0;padding-top:0"><input type="date" id="rf" value="' + esc(f.from) + '" title="From date"><input type="date" id="rt" value="' + esc(f.to) + '" title="To date">' +
+      '<div class="small muted">' + list.length + ' reading' + (list.length === 1 ? '' : 's') + (Object.keys(totals).length ? ' · Totals: ' + Object.keys(totals).map(function (u) { return '<b>' + (Math.round(totals[u] * 1000) / 1000) + ' ' + esc(u) + '</b>'; }).join(', ') : '') + '</div></div>';
+    if (top) {
+      var nSel = Object.keys(f.sel).filter(function (k) { return f.sel[k]; }).length;
+      h += '<div class="rd-bar"><label class="chk"><input type="checkbox" id="rdAll"> Select all shown</label><span class="small muted">' + nSel + ' selected</span><span class="spacer"></span>' +
+        '<button class="btn sm green" id="rdMark"' + (nSel ? '' : ' disabled') + '>✔ Mark as recorded (my internal use)</button><button class="btn sm" id="rdUnmark"' + (nSel ? '' : ' disabled') + '>Unmark</button></div>';
+    }
+    h += list.length ? list.slice(0, 150).map(function (r) {
+      var imgs = imgsOf(r), mine = r.user_id === me().id, t = r.task_id ? task(r.task_id) : null;
+      var loc = r.location ? esc(r.location) + (r.location_to ? ' → ' + esc(r.location_to) : '') : '';
+      var rd = (r.from_val !== '' || r.to_val !== '') ? esc(r.from_val) + ' → ' + esc(r.to_val) + (r.unit ? ' ' + esc(r.unit) : '') : '';
+      return '<div class="rd-card' + (top && r.recorded ? ' rec' : '') + '"><div class="row">' + (top ? '<input type="checkbox" data-sel="' + esc(r.id) + '"' + (f.sel[r.id] ? ' checked' : '') + ' aria-label="Select reading">' : '') +
+        '<b>' + esc(fmtD(r.date)) + '</b><span class="muted">·</span><span>' + esc(uname(r.user_id)) + '</span><span class="muted">· ' + esc(pname(r.project_id)) + '</span>' +
+        (r.subcontractor_id ? '<span class="b b-role">⚒ ' + esc(subname(r.subcontractor_id)) + '</span>' : '') + '<span class="spacer"></span>' +
+        (top ? (r.recorded ? '<span class="b b-co" title="' + esc(fmtDT(r.recorded_at)) + '">✔ Recorded</span>' : '<span class="b b-ns">Not recorded</span>') : '') + '</div>' +
+        ((r.activity || loc) ? '<div class="rd-main">' + (r.activity ? '<b>' + esc(r.activity) + '</b>' : '') + (loc ? (r.activity ? ' <span class="muted">·</span> ' : '') + '📍 ' + loc : '') + '</div>' : '') +
+        ((rd || r.qty !== '') ? '<div class="rd-read">' + (rd ? '<span>' + rd + '</span>' : '') + (r.qty !== '' ? '<span class="rd-qty">= ' + esc(r.qty) + (r.unit ? ' ' + esc(r.unit) : '') + '</span>' : '') + '</div>' : '') +
+        (r.details ? '<div class="rd-det">' + esc(r.details) + '</div>' : '') +
+        (t ? '<div class="small muted">Task: <a href="#" data-goto="' + esc(t.id) + '"><span class="code">' + esc(t.code) + '</span> ' + esc(t.title) + '</a></div>' : '') +
+        (imgs.length ? '<div class="thumbs" data-thumbs="' + esc(r.id) + '">' + (f.open[r.id] ? '<span class="small muted">Loading photos…</span>' : '<button class="btn sm" data-showph="' + esc(r.id) + '">📷 ' + imgs.length + ' photo' + (imgs.length > 1 ? 's' : '') + '</button>') + '</div>' : '') +
+        '<div class="actions">' + ((mine || top) ? '<button class="btn sm" data-redit="' + esc(r.id) + '">Edit</button><button class="btn sm ghost-danger" data-rdel="' + esc(r.id) + '">Delete</button>' : '') +
+        (plan ? '<button class="btn sm green" data-rwa="' + esc(r.id) + '">✆ WhatsApp</button>' : '') + '</div></div>';
+    }).join('') : '<div class="empty">No readings yet. Tap “+ Add reading” to log your work.</div>';
+    h += '</div>';
+    v.innerHTML = h;
+    var byId = function (id) { return S.readings.filter(function (r) { return r.id === id; })[0]; };
+    var upd = function () {
+      ui.reads.q = $('#rq').value; ui.reads.project = $('#rp').value; ui.reads.who = $('#rw') ? $('#rw').value : ''; ui.reads.sub = $('#rsub') ? $('#rsub').value : '';
+      ui.reads.rec = $('#rrec') ? $('#rrec').value : ''; ui.reads.from = $('#rf').value; ui.reads.to = $('#rt').value; viewReadings(v);
+    };
+    $('#rq').oninput = function () { clearTimeout(upd._t); upd._t = setTimeout(function () { upd(); var q = $('#rq'); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }, 300); };
+    ['#rw', '#rp', '#rsub', '#rrec', '#rf', '#rt'].forEach(function (s) { if ($(s)) $(s).onchange = upd; });
+    $('#rclr').onclick = function () { ui.reads = { who: '', project: '', sub: '', from: '', to: '', rec: '', q: '', sel: {}, open: ui.reads.open }; viewReadings(v); };
+    $('#addRd').onclick = function () { readingForm(null); };
+    if ($('#csvRd')) $('#csvRd').onclick = function () { exportReadings(list); };
+    $$('[data-goto]', v).forEach(function (a) { a.onclick = function (e) { e.preventDefault(); openTask(a.getAttribute('data-goto')); }; });
+    $$('[data-redit]', v).forEach(function (b) { b.onclick = function () { readingForm(byId(b.getAttribute('data-redit'))); }; });
+    $$('[data-rdel]', v).forEach(function (b) {
+      b.onclick = function () {
+        if (!confirm('Delete this reading and its photos? This cannot be undone.')) return;
+        api('deleteReading', { id: b.getAttribute('data-rdel') }).then(function () { toast('Reading deleted'); render(); }).catch(function (e) { toast(e.message, true); });
+      };
+    });
+    $$('[data-rwa]', v).forEach(function (b) { b.onclick = function () { openShare({ title: '✆ Send reading on WhatsApp', text: readingMsg(byId(b.getAttribute('data-rwa'))) }); }; });
+    var paintThumbs = function () {
+      $$('[data-thumbs]', v).forEach(function (box) {
+        var id = box.getAttribute('data-thumbs'); if (!f.open[id]) return;
+        var r = byId(id), ims = imgsOf(r);
+        loadImages(ims.map(function (x) { return x.t; })).then(function () {
+          if (!box.isConnected) return;
+          box.innerHTML = ims.map(function (x, i) { return imgCache[x.t] ? '<img class="th" src="' + imgCache[x.t] + '" data-ph="' + i + '" alt="Reading photo">' : '<span class="th missing">?</span>'; }).join('');
+          $$('[data-ph]', box).forEach(function (im) { im.onclick = function () { openPhoto(ims[+im.getAttribute('data-ph')]); }; });
+        }).catch(function (e) { if (box.isConnected) box.textContent = e.message; });
+      });
+    };
+    $$('[data-showph]', v).forEach(function (b) { b.onclick = function () { f.open[b.getAttribute('data-showph')] = 1; b.parentNode.innerHTML = '<span class="small muted">Loading photos…</span>'; paintThumbs(); }; });
+    paintThumbs();
+    if (top) {
+      $$('[data-sel]', v).forEach(function (c) { c.onchange = function () { f.sel[c.getAttribute('data-sel')] = c.checked; viewReadings(v); }; });
+      $('#rdAll').onchange = function () { var on = this.checked; list.forEach(function (r) { f.sel[r.id] = on; }); viewReadings(v); };
+      var rec = function (on) {
+        var ids = Object.keys(f.sel).filter(function (k) { return f.sel[k]; });
+        api('recordReadings', { ids: ids, value: on }).then(function () { f.sel = {}; toast(on ? ids.length + ' reading(s) marked as recorded' : 'Unmarked'); render(); }).catch(function (e) { toast(e.message, true); });
+      };
+      $('#rdMark').onclick = function () { rec(true); };
+      $('#rdUnmark').onclick = function () { rec(false); };
+    }
+  }
+  function exportReadings(list) {
+    var top = isTop();
+    csv('readings-' + todayStr() + '.csv', [['Date', 'Officer', 'Site', 'Sub-contractor', 'Work / activity', 'Location from', 'Location to', 'Reading from', 'Reading to', 'Unit', 'Quantity', 'Details', 'Linked task', 'Photos', 'Logged at'].concat(top ? ['Recorded (Owner)', 'Recorded at'] : [])].concat(
+      list.map(function (r) {
+        var t = r.task_id ? task(r.task_id) : null;
+        return [r.date, uname(r.user_id), pname(r.project_id), subname(r.subcontractor_id), r.activity, r.location, r.location_to, r.from_val, r.to_val, r.unit, r.qty, r.details, t ? t.code : '', imgsOf(r).length, fmtDT(r.at)].concat(top ? [r.recorded ? 'Yes' : 'No', r.recorded ? fmtDT(r.recorded_at) : ''] : []);
+      })));
+  }
+
+  /* ================= boot & polling ================= */
+  function quietRefresh() {
     if (!S || modals.length || document.hidden || busy) return;
     if (document.activeElement && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return;
+    if (route() === 'summary') return;
     api('state', {}, true).then(render).catch(function () { });
-  }, 60000);
-  document.addEventListener('visibilitychange', function () { if (!document.hidden && S && !modals.length) api('state', {}, true).then(render).catch(function () { }); });
+  }
+  window.addEventListener('hashchange', function () { if (S) { closeAllModals(); render(); } });
+  setInterval(quietRefresh, 60000);
+  // Owners / Managers: check every 20 s for new approval requests and waiting visitors
+  setInterval(function () {
+    if (!S || !canPlan() || document.hidden) return;
+    api('counts', {}, true).then(function (r) {
+      var c = r.counts, known = { visitors: pendingVisitors().length, requests: pendingFor().length };
+      if (c.visitors !== known.visitors || c.requests !== known.requests) {
+        if (c.visitors > known.visitors) toast('🔔 A visitor is waiting for your approval');
+        else if (c.requests > known.requests) toast('🔔 New approval request');
+        quietRefresh();
+      }
+      document.title = ((c.visitors + c.requests) ? '(' + (c.visitors + c.requests) + ') ' : '') + baseTitle;
+    }).catch(function () { });
+  }, 20000);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) quietRefresh(); });
 
   if (DEMO) demoSeed();
   if (!token) renderLogin();
-  else api('state').then(function () { render(); }).catch(function (e) { if (token) { $app.innerHTML = '<div class="boot">' + esc(e.message) + ' <button class="btn" onclick="location.reload()">Retry</button></div>'; } else renderLogin(e.message); });
+  else api('state').then(function () { render(); }).catch(function (e) {
+    if (e.silent || !token) return;
+    $app.innerHTML = '<div class="boot">' + esc(e.message) + ' <button class="btn" onclick="location.reload()">Retry</button></div>';
+  });
 })();
