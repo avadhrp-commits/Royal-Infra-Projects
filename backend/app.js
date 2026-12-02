@@ -1,6 +1,8 @@
 /* Royal Infra Projects - Task Planning & Monitoring (front end) */
 (function () {
   'use strict';
+  // In live mode the business logic runs on the server, so only these constants are needed here.
+  var CORE = window.Core || {"OPEN":["Not Started","In Progress","On Hold"],"STATUSES":["Not Started","In Progress","On Hold","Completed","Verified","Cancelled"],"PRIORITIES":["Low","Normal","High","Emergency"],"CATEGORIES":["Site Work","Civil","Electrical","Plumbing","Material / Procurement","Machinery","Safety","Quality","Labour","Billing / Accounts","Approvals / Liaison","Client","Other"],"ROLES":{"owner":"Owner · Planner & Execution Officer","manager":"Plan & Execute · Responsible","planner":"Planner (changes need approval)","executor":"Ground-level Execution","visitor":"Visitor · view only"}};
   var FORCE_DEMO = /[?&]demo\b/.test(location.search);
   var API_URL = FORCE_DEMO ? '' : ((window.RIP_CONFIG || {}).API_URL || '').trim();
   var DEMO = !API_URL;
@@ -105,7 +107,7 @@
   }
   function needConfirm(t) { return isOpen(t) && isMineT(t, me().id) && respStatus(t, me().id) === 'pending'; }
   function istToday() { return new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10); }
-  function isOpen(t) { return Core.OPEN.indexOf(t.status) >= 0; }
+  function isOpen(t) { return CORE.OPEN.indexOf(t.status) >= 0; }
   function isDone(t) { return t.status === 'Completed' || t.status === 'Verified'; }
   function isOverdue(t) { return isOpen(t) && t.due_at && ms(t.due_at) < now(); }
   function staff() { return S.users.filter(function (u) { return u.active && u.role !== 'visitor' && !u.hidden; }); }
@@ -113,7 +115,7 @@
   function approvedSubs() { return S.subcontractors.filter(function (x) { return x.status === 'approved' && x.active; }); }
   function supervisorOf(t) { var x = t.subcontractor_id ? sub(t.subcontractor_id) : null; return x ? x.supervisor : ''; }
   function canAct(t) { return !isVisitor() && (canPlan() || isMineT(t, me().id) || supervisorOf(t) === me().id); }
-  function roleName(r) { return (S.roles || Core.ROLES)[r] || r; }
+  function roleName(r) { return (S.roles || CORE.ROLES)[r] || r; }
   function approverNames(r) { var n = S.users.filter(function (u) { return u.role === r && u.active; }).map(function (u) { return u.name.split(' ')[0]; }); return n.join(' / ') || (r === 'owner' ? 'Owner' : 'Manager'); }
   function responseMs(t) { var a = ms(t.acknowledged_at || t.started_at); return isNaN(a) ? null : a - ms(t.assigned_at || t.created_at); }
   function resolutionMs(t) { var c = ms(t.completed_at); return isNaN(c) ? null : c - ms(t.assigned_at || t.created_at); }
@@ -154,7 +156,7 @@
     };
   }
   function demoReset() {
-    Object.keys(Core.TABLES).forEach(function (t) { lsSet('rip_demo_' + t, null); }); lsSet('rip_demo_version', null);
+    Object.keys((window.Core || { TABLES: {} }).TABLES).forEach(function (t) { lsSet('rip_demo_' + t, null); }); lsSet('rip_demo_version', null);
     try { Object.keys(localStorage).filter(function (k) { return k.indexOf('rip_demo_img_') === 0; }).forEach(function (k) { localStorage.removeItem(k); }); } catch (e) { }
   }
   function demoSeed() {
@@ -208,15 +210,34 @@
     lsSet('rip_demo_sessions', '[]');
     lsSet('rip_demo_version', '5');
   }
+  var READ_ONLY = ['state', 'counts', 'history', 'getImages', 'summary', 'siteHistory', 'exportTasks', 'ping'];
+  function netCall(action, data, retries) {
+    var ctl = window.AbortController ? new AbortController() : null, timer = setTimeout(function () { if (ctl) ctl.abort(); }, 45000);
+    return fetch(API_URL, { method: 'POST', body: JSON.stringify({ action: action, data: data || {}, token: token }), redirect: 'follow', signal: ctl ? ctl.signal : undefined })
+      .then(function (r) { clearTimeout(timer); if (!r.ok) throw new Error('Server error ' + r.status); return r.json(); })
+      .catch(function (e) {
+        clearTimeout(timer);
+        if (retries > 0 && navigator.onLine !== false) return new Promise(function (res) { setTimeout(res, 1500); }).then(function () { return netCall(action, data, retries - 1); });
+        if (navigator.onLine === false) throw new Error('You are offline. Check mobile data / Wi-Fi and try again.');
+        throw new Error(e && e.name === 'AbortError' ? 'The server is taking too long. Please try again.' : /fetch|network|Server error|Load failed/i.test(e.message) ? 'Cannot reach the server. Check internet connection.' : e.message);
+      });
+  }
+  var CACHE_KEY = 'rip_cache';
+  function saveCache() {
+    if (DEMO || !S || !token || isVisitor()) return;
+    try { var str = JSON.stringify({ t: token.slice(0, 16), at: Date.now(), s: S }); if (str.length < 3e6) localStorage.setItem(CACHE_KEY, str); } catch (e) { }
+  }
+  function loadCache() {
+    try { var c = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null'); if (c && token && c.t === token.slice(0, 16) && Date.now() - c.at < 7 * 864e5) return c.s; } catch (e) { }
+    return null;
+  }
   function api(action, data, quiet) {
     if (!quiet) setBusy(1);
     var p;
     if (DEMO) {
       p = new Promise(function (res) { setTimeout(function () { res(JSON.parse(JSON.stringify(Core.handle({ action: action, data: data || {}, token: token }, demoEnv())))); }, 120); });
     } else {
-      p = fetch(API_URL, { method: 'POST', body: JSON.stringify({ action: action, data: data || {}, token: token }), redirect: 'follow' })
-        .then(function (r) { if (!r.ok) throw new Error('Server error ' + r.status); return r.json(); })
-        .catch(function (e) { throw new Error(/fetch|network|Server error/i.test(e.message) ? 'Cannot reach the server. Check internet connection.' : e.message); });
+      p = netCall(action, data, READ_ONLY.indexOf(action) >= 0 ? 1 : 0);
     }
     return p.then(function (res) {
       if (!quiet) setBusy(-1);
@@ -227,11 +248,11 @@
         if (res.error === 'PASSWORD_CHANGE_REQUIRED') { if (S) S.me.must_change = true; forceChangePassword(); throw new Error('Please set your new password first'); }
         throw new Error(res.error || 'Unknown error');
       }
-      if (res.state) S = res.state;
+      if (res.state) { S = res.state; saveCache(); }
       return res;
     }, function (e) { if (!quiet) setBusy(-1); throw e; });
   }
-  function clearToken() { token = null; lsSet(TOKEN_KEY, null); ssSet(VTOKEN_KEY, null); ssSet(VTOKEN_KEY + '_code', null); }
+  function clearToken() { lsSet(CACHE_KEY, null); token = null; lsSet(TOKEN_KEY, null); ssSet(VTOKEN_KEY, null); ssSet(VTOKEN_KEY + '_code', null); }
   function localLogout(msg) { clearToken(); S = null; lastCounts = null; document.title = baseTitle; closeAllModals(); renderLogin(msg); }
 
   /* ================= modal ================= */
@@ -298,7 +319,7 @@
   }
 
   /* ================= login / visitor waiting ================= */
-  var brandHtml = '<div class="brand"><img class="brand-mark" src="logo.png" alt="Royal Infra Projects"><div><div class="brand-name">Royal Infra Projects</div><div class="brand-sub">Internal · Staff only</div></div></div>';
+  var brandHtml = '<div class="brand brand-login"><img class="brand-logo" src="brand-logo.png" alt="Royal Infra Projects" width="600" height="395"><div class="brand-sub">Task Monitor · Internal, staff only</div></div>';
   function renderLogin(msg, prefill) {
     stopWaiting();
     $app.innerHTML =
@@ -342,7 +363,7 @@
   function renderWaiting() {
     if (waitTimer) return;
     var code = ssGet(VTOKEN_KEY + '_code') || '—';
-    $app.innerHTML = '<div class="login-wrap"><div class="login-card" style="text-align:center">' + brandHtml.replace('class="brand"', 'class="brand" style="justify-content:center"') +
+    $app.innerHTML = '<div class="login-wrap"><div class="login-card" style="text-align:center">' + brandHtml +
       '<div class="spinner"></div><h1>Waiting for approval</h1>' +
       '<p class="muted">Your view-only access request has been sent to <b>Avadh R Patel</b>. This page opens automatically once approved.</p>' +
       '<div class="code-box">Request code <b>' + esc(code) + '</b></div>' +
@@ -381,6 +402,41 @@
     var n = NAV.filter(function (x) { return x.id === h; })[0];
     return n && navAllowed(n) ? h : 'dashboard';
   }
+  function navCount(id) {
+    if (!S) return '';
+    if (id === 'notifications') { var un = unreadCount(); return un ? un : ''; }
+    if (id === 'mywork') { var pc = S.tasks.filter(needConfirm).length; return pc ? pc : ''; }
+    if (id === 'emergency') { var em = S.tasks.filter(function (t) { return t.priority === 'Emergency' && isOpen(t); }).length; return em ? em : ''; }
+    if (id === 'approvals') { var pa = pendingFor().length; return pa ? pa : ''; }
+    if (id === 'access') { var pv = pendingVisitors().length; return pv ? pv : ''; }
+    return '';
+  }
+  function bottomNav(cur) {
+    var ids = isVisitor() ? ['dashboard', 'tasks', 'emergency', 'sequence'] : ['dashboard', 'mywork', 'tasks', 'notifications'];
+    var items = ids.map(function (id) { return NAV.filter(function (n) { return n.id === id && navAllowed(n); })[0]; }).filter(Boolean);
+    var label = { dashboard: 'Home', mywork: 'My Work', tasks: 'Tasks', notifications: 'Alerts', emergency: 'Emergency', sequence: 'Sequence' };
+    var other = NAV.filter(function (n) { return navAllowed(n) && ids.indexOf(n.id) < 0; });
+    var otherCount = other.reduce(function (s0, n) { return s0 + (Number(navCount(n.id)) || 0); }, 0);
+    return '<nav class="bnav" aria-label="Main">' + items.map(function (n) {
+      var c = navCount(n.id);
+      return '<a href="#' + n.id + '" class="' + (n.id === cur ? 'on' : '') + '"><span class="bi">' + n.ic + (c ? '<i class="bdot">' + c + '</i>' : '') + '</span><span>' + label[n.id] + '</span></a>';
+    }).join('') + (other.length ? '<a href="#" data-more class="' + (ids.indexOf(cur) < 0 ? 'on' : '') + '"><span class="bi">⋯' + (otherCount ? '<i class="bdot">' + otherCount + '</i>' : '') + '</span><span>More</span></a>' : '') + '</nav>';
+  }
+  function moreSheet(cur) {
+    var items = NAV.filter(navAllowed);
+    openModal({
+      title: 'All pages', foot: false, noFocus: true,
+      body: '<div class="more-list">' + items.map(function (n) {
+        var c = navCount(n.id);
+        return '<a href="#' + n.id + '" class="' + (n.id === cur ? 'on' : '') + '"><span class="ic">' + n.ic + '</span>' + n.label + (c ? '<span class="count red">' + c + '</span>' : '') + '</a>';
+      }).join('') + '</div><div class="row" style="margin-top:14px">' + (isVisitor() ? '' : '<button type="button" class="btn" data-mpw>Change password</button>') + '<button type="button" class="btn ghost-danger" data-mlo>Log out</button></div>',
+      onOpen: function (m) {
+        $$('.more-list a', m.el).forEach(function (l) { l.onclick = function () { m.close(); }; });
+        if ($('[data-mpw]', m.el)) $('[data-mpw]', m.el).onclick = function () { m.close(); changePassword(false); };
+        $('[data-mlo]', m.el).onclick = function () { m.close(); logout(); };
+      }
+    });
+  }
   function navHtml(cur) {
     var emg = S.tasks.filter(function (t) { return t.priority === 'Emergency' && isOpen(t); }).length;
     var mine = S.tasks.filter(function (t) { return isOpen(t) && (canPlan() || isVisitor() || isMineT(t, me().id)); });
@@ -404,20 +460,21 @@
     stopWaiting();
     var cur = route();
     var scrollY = window.scrollY;
-    var brand = '<div class="brand"><img class="brand-mark" src="logo.png" alt="Royal Infra Projects"><div><div class="brand-name">Royal Infra Projects</div><div class="brand-sub">Task Planning &amp; Monitoring</div></div></div>';
+    var brand = '<div class="brand brand-app"><img class="brand-logo" src="brand-logo-dark.png" alt="Royal Infra Projects" width="600" height="395"><div class="brand-sub">Task Planning &amp; Monitoring</div></div>';
     var vis = isVisitor();
     $app.innerHTML =
       '<div class="shell">' +
       '<aside class="side">' + brand + navHtml(cur) +
-      '<div class="side-foot"><div class="row" style="flex-wrap:nowrap;gap:10px"><img class="avatar" src="logo.png" alt=""><div style="min-width:0"><div class="who">' + esc(me().name) + '</div><div class="muted small" style="color:#9fb0cc">' + esc(me().title || roleName(role())) + '</div></div></div>' +
+      '<div class="side-foot"><div class="row" style="flex-wrap:nowrap;gap:10px"><img class="avatar" src="emblem.png" alt=""><div style="min-width:0"><div class="who">' + esc(me().name) + '</div><div class="muted small" style="color:#9fb0cc">' + esc(me().title || roleName(role())) + '</div></div></div>' +
       '<div class="links">' + (vis ? '' : '<button data-act="pw">Change password</button>') + '<button data-act="logout">Log out</button></div></div></aside>' +
       '<div class="main">' +
-      '<header class="topbar"><div class="row" style="flex-wrap:nowrap">' + brand + '<div class="tb-user"><img class="avatar sm" src="logo.png" alt=""> ' + esc(me().name.split(' ')[0]) +
+      '<header class="topbar"><div class="row" style="flex-wrap:nowrap">' + brand + '<div class="tb-user"><img class="avatar sm" src="emblem.png" alt=""> ' + esc(me().name.split(' ')[0]) +
       '<br>' + (vis ? '' : '<button data-act="pw">Password</button>') + '<button data-act="logout">Log out</button></div></div>' + navHtml(cur) + '</header>' +
       (DEMO ? '<div class="demo-banner no-print"><b>Demo mode:</b> sample data saved only in this browser.</div>' : '') +
       (vis ? '<div class="demo-banner no-print" style="background:var(--blue-soft);color:var(--blue);border-color:#c9daf6"><b>View-only access</b> approved by the Owner. It ends when you close this tab.</div>' : '') +
-      '<div class="content" id="view"></div></div></div>';
+      '<div class="content" id="view"></div></div></div>' + bottomNav(cur);
     $$('[data-act=logout]').forEach(function (b) { b.onclick = logout; });
+    $$('[data-more]').forEach(function (b) { b.onclick = function (e) { e.preventDefault(); moreSheet(cur); }; });
     $$('[data-act=pw]').forEach(function (b) { b.onclick = function () { changePassword(false); }; });
     var v = $('#view');
     ({ dashboard: viewDashboard, mywork: viewMyWork, tasks: viewTasks, emergency: viewEmergency, sequence: viewSequence, subs: viewSubs,
@@ -673,11 +730,13 @@
       '<select id="fp">' + opts(S.projects.map(function (p) { return { v: p.id, l: p.name }; }), f.project, 'All sites') + '</select>' +
       '<select id="fw">' + opts(staff().map(function (u) { return { v: u.id, l: u.name }; }), f.who, 'All officers') + '</select>' +
       (subs.length ? '<select id="fsub">' + opts(subs.map(function (x) { return { v: x.id, l: x.name }; }), f.sub, 'All sub-contractors') + '</select>' : '') +
-      '<select id="fs">' + opts([{ v: 'open', l: 'Open (active)' }, { v: 'done', l: 'Completed + Verified' }, { v: 'all', l: 'All statuses' }].concat(Core.STATUSES.map(function (s) { return { v: s, l: s }; })), f.status) + '</select>' +
-      '<select id="fr">' + opts(Core.PRIORITIES, f.priority, 'All priorities') + '</select>' +
+      '<select id="fs">' + opts([{ v: 'open', l: 'Open (active)' }, { v: 'done', l: 'Completed + Verified' }, { v: 'all', l: 'All statuses' }].concat(CORE.STATUSES.map(function (s) { return { v: s, l: s }; })), f.status) + '</select>' +
+      '<select id="fr">' + opts(CORE.PRIORITIES, f.priority, 'All priorities') + '</select>' +
       '<label class="chk"><input type="checkbox" id="fo"' + (f.overdue ? ' checked' : '') + '> Overdue only</label></div>';
     h += '<div class="tl-row tl-head"><div>Code</div><div>Task</div><div>Responsible</div><div>Priority</div><div>Status</div><div>Target</div></div>';
-    h += list.length ? list.map(function (t) {
+    var shown = list.slice(0, ui.tasks.limit || 150);
+    if (f.status !== 'open') h += '<div class="small muted" style="padding:8px 16px;border-bottom:1px solid var(--line)">Showing closed work from the last ' + ((S.window && S.window.closedDays) || 120) + ' days. Older work: Sequence Plan → Full history, or Admin → export all tasks.</div>';
+    h += shown.length ? shown.map(function (t) {
       var od = isOverdue(t), dep = t.depends_on ? task(t.depends_on) : null;
       return '<div class="tl-row' + (t.priority === 'Emergency' && isOpen(t) ? ' emg' : '') + (od ? ' od' : '') + '" data-task="' + esc(t.id) + '">' +
         '<div class="c-code code">' + esc(t.code) + '</div>' +
@@ -689,6 +748,7 @@
         '<div class="c-st">' + statusBadge(t.status) + (needConfirm(t) ? ' <span class="b b-oh">Confirm?</span>' : '') + '<div class="prog' + (isDone(t) ? ' done' : '') + '"><i style="width:' + t.progress + '%"></i></div></div>' +
         '<div class="c-due small"><div class="due">' + (t.due_at ? fmtDT(t.due_at) : '—') + '</div><div class="muted">' + (od ? '<span style="color:var(--red)">overdue ' + rel(t.due_at).replace(' ago', '') + '</span>' : (isOpen(t) && t.due_at ? rel(t.due_at) : '')) + '</div></div></div>';
     }).join('') : '<div class="empty">No tasks match these filters.</div>';
+    if (list.length > shown.length) h += '<div class="card-pad"><button class="btn block" id="moreTasks">Show more (' + (list.length - shown.length) + ' more)</button></div>';
     h += '</div>';
     v.innerHTML = h;
     var upd = function () {
@@ -698,6 +758,7 @@
     $('#fq').oninput = function () { clearTimeout(upd._t); upd._t = setTimeout(function () { upd(); var q = $('#fq'); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }, 300); };
     ['#fp', '#fw', '#fsub', '#fs', '#fr', '#fo'].forEach(function (s) { if ($(s)) $(s).onchange = upd; });
     if ($('#csvTasks')) $('#csvTasks').onclick = function () { exportTasks(list); };
+    if ($('#moreTasks')) $('#moreTasks').onclick = function () { ui.tasks.limit = (ui.tasks.limit || 150) + 150; viewTasks(v); };
     bindCommon(v);
   }
 
@@ -722,7 +783,7 @@
     };
     var picked = idsOf(t.assignees || t.assignee || (preset.assignees ? preset.assignees.join(',') : '') || (exec ? me().id : ''));
     var asgBoxes = staff().map(function (u) {
-      return '<label class="asg"><input type="checkbox" class="asg-cb" data-uid="' + esc(u.id) + '"' + (picked.indexOf(u.id) >= 0 ? ' checked' : '') + '> <img class="avatar sm" src="logo.png" alt=""> <span><b>' + esc(u.name) + '</b><span class="small muted"> ' + esc(roleName(u.role)) + '</span></span></label>';
+      return '<label class="asg"><input type="checkbox" class="asg-cb" data-uid="' + esc(u.id) + '"' + (picked.indexOf(u.id) >= 0 ? ' checked' : '') + '> <img class="avatar sm" src="emblem.png" alt=""> <span><b>' + esc(u.name) + '</b><span class="small muted"> ' + esc(roleName(u.role)) + '</span></span></label>';
     }).join('');
     var pri = t.priority || preset.priority || 'Normal';
     var startNow = toLocalInput(new Date(Math.floor(now() / 60000) * 60000).toISOString());
@@ -743,11 +804,11 @@
         (note ? '<div class="note-box">' + note + '</div>' : '') +
         '<label class="f"><span class="req">Task / issue title</span><input type="text" name="title" maxlength="160" value="' + esc(t.title) + '" placeholder="e.g. Stringing of 11kV line span 4–9"></label>' +
         '<div class="grid2"><label class="f"><span class="req">Site / Project</span><select name="project_id" id="tfProject">' + opts(projList.map(function (p) { return { v: p.id, l: p.name }; }), pid) + '</select></label>' +
-        '<label class="f"><span>Category</span><select name="category">' + opts(Core.CATEGORIES, t.category || 'Site Work') + '</select></label></div>' +
+        '<label class="f"><span>Category</span><select name="category">' + opts(CORE.CATEGORIES, t.category || 'Site Work') + '</select></label></div>' +
         '<div class="f"><span class="req" style="display:block;font-size:12px;font-weight:600;color:#344054;margin-bottom:4px">Responsible officers – tick one or more</span><div class="asg-grid" id="tfAsg">' + asgBoxes + '</div><div class="small muted" style="margin-top:4px">Any ticked person can update the task, mark it complete, or ask for a change – within their own role limits. Each person is asked to confirm.</div></div>' +
         '<div class="grid2"><label class="f"><span>Sub-contractor (executes the work)</span><select name="subcontractor_id" id="tfSub">' + opts(subs.map(function (x) { return { v: x.id, l: x.name + (x.trade ? ' – ' + x.trade : '') }; }), curSub, '— own team —') + '</select></label>' +
         '<label class="f"><span>Depends on (previous step)</span><select name="depends_on" id="tfDep">' + depOptions(pid) + '</select></label></div>' +
-        '<div class="grid3"><label class="f"><span>Priority</span><select name="priority" id="tfPri">' + opts(Core.PRIORITIES, pri) + '</select></label>' +
+        '<div class="grid3"><label class="f"><span>Priority</span><select name="priority" id="tfPri">' + opts(CORE.PRIORITIES, pri) + '</select></label>' +
         '<label class="f"><span>Planned start</span><input type="datetime-local" name="planned_start" id="tfStart" value="' + esc(isNew ? startNow : toLocalInput(t.planned_start)) + '"></label>' +
         '<label class="f"><span>Target completion' + (isNew ? ' <span class="muted">(auto from priority – change if needed)</span>' : '') + '</span><input type="datetime-local" name="due_at" id="tfDue" value="' + esc(isNew ? defaultDue(pri, startNow) : toLocalInput(t.due_at)) + '"></label></div>' +
         (isNew ? '<div class="small muted" style="margin:-6px 0 12px">Default deadline: Low – 1 month · Normal – 10 days · High – 3 days · Emergency – tomorrow.</div>' : '') +
@@ -1155,7 +1216,7 @@
     var users = plan ? staff().filter(function (u) { return u.role !== 'owner' || S.tasks.some(function (t) { return isMineT(t, u.id); }); }) : [me()];
     var rows = users.map(function (u) { return { u: u, m: perfFor(u, from) }; }).sort(function (a, b) { return (b.m.score || -1) - (a.m.score || -1); });
     var h = '<div class="page-head"><div><h2>Employee Performance</h2><div class="sub">' + (plan ? 'Whole team' : 'Your performance') + ' · tasks assigned in the selected period</div></div><div class="spacer"></div>' +
-      '<select id="pr" style="width:auto">' + opts([{ v: 'month', l: 'This month' }, { v: '30', l: 'Last 30 days' }, { v: '90', l: 'Last 90 days' }, { v: 'year', l: 'This year' }, { v: 'all', l: 'All time' }], key) + '</select>' +
+      '<select id="pr" style="width:auto">' + opts([{ v: 'month', l: 'This month' }, { v: '30', l: 'Last 30 days' }, { v: '90', l: 'Last 90 days' }], key) + '</select>' +
       (plan ? '<button class="btn" id="csvPerf">⇩ Export CSV</button>' : '') + '</div>';
     h += '<div class="card" style="margin-bottom:16px"><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Person</th><th>Score</th><th class="num">Assigned</th><th class="num">Completed</th><th class="num">Open</th><th class="num">Overdue</th><th class="num">On-time</th><th class="num">Avg response</th><th class="num">Avg resolution</th><th class="num">Emergencies closed</th><th class="num">Report days</th><th class="num">Reporting</th><th class="num">Attendance</th></tr></thead><tbody>' +
       (rows.length ? rows.map(function (r) {
@@ -1209,7 +1270,8 @@
   function summaryHtml(pr, data) {
     var inR = function (iso) { var x = ms(iso); return !isNaN(x) && x >= pr.from && x <= pr.to; };
     var dIn = function (ds) { var x = Date.parse(ds + 'T12:00:00'); return x >= dayStart(pr.from) && x <= pr.to + 1; };
-    var all = S.tasks;
+    var byId = {}; S.tasks.concat(data.tasks || []).forEach(function (t) { byId[t.id] = t; });
+    var all = Object.keys(byId).map(function (k) { return byId[k]; });
     var created = all.filter(function (t) { return inR(t.created_at); });
     var completed = all.filter(function (t) { return isDone(t) && inR(t.completed_at); });
     var withDue = completed.filter(function (t) { return t.due_at; });
@@ -1217,12 +1279,12 @@
     var open = all.filter(isOpen), od = open.filter(isOverdue);
     var emgR = all.filter(function (t) { return t.priority === 'Emergency' && inR(t.created_at); });
     var emgC = completed.filter(function (t) { return t.priority === 'Emergency'; });
-    var reports = S.reports.filter(function (r) { return dIn(r.date); });
+    var reports = (data.reports || S.reports).filter(function (r) { return dIn(r.date); });
     var taskRevs = data.revisions.filter(function (r) { return r.task_id; }), seqRevs = data.revisions.filter(function (r) { return !r.task_id; });
     var decided = data.requests.filter(function (q) { return q.status !== 'pending' && inR(q.decided_at); });
     var avgRes = avg(completed.map(resolutionMs).filter(function (x) { return x != null; }));
     var kp = function (val, label, cls) { return '<div class="card kpi ' + (cls || '') + '" style="cursor:default"><div class="v">' + val + '</div><div class="l">' + label + '</div></div>'; };
-    var h = '<div class="print-head"><div class="brand"><img class="brand-mark" src="logo.png" alt="Royal Infra Projects"><div><div class="brand-name">Royal Infra Projects</div><div class="brand-sub">Task Planning &amp; Monitoring</div></div></div>' +
+    var h = '<div class="print-head"><div class="brand brand-print"><img class="brand-logo" src="brand-logo.png" alt="Royal Infra Projects" width="600" height="395"><div class="brand-sub">Task Planning &amp; Monitoring</div></div>' +
       '<div class="right"><h2>Task Summary</h2><div><b>' + esc(pr.label) + '</b></div><div class="small muted">Prepared by ' + esc(me().name) + ' · ' + fmtDT(new Date().toISOString()) + '</div></div></div>';
     h += '<div class="kpis">' + kp(created.length, 'Tasks created') + kp(completed.length, 'Completed', 'green') + kp(pct(ot), 'On-time completion') +
       kp(avgRes == null ? '—' : dur(avgRes), 'Avg resolution') + kp(emgR.length + ' / ' + emgC.length, 'Emergencies raised / closed', emgR.length ? 'red' : '') +
@@ -1326,7 +1388,7 @@
       '<tr><td>–</td><td><b>Visitor</b></td><td>View-only review; each login approved by the Owner under Visitor Access</td></tr></tbody></table></div></div>';
     h += '<div class="card" style="margin-bottom:16px"><div class="card-head"><h3>Users</h3><button class="btn sm primary" id="addUser">+ Add user</button></div><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Name</th><th>Login</th><th>Role</th><th>WhatsApp</th><th>Status</th><th></th></tr></thead><tbody>' +
       S.users.map(function (u) {
-        return '<tr><td><div class="row" style="flex-wrap:nowrap;gap:8px"><img class="avatar sm" src="logo.png" alt=""><div><b>' + esc(u.name) + '</b><div class="small muted">' + esc(u.title) + '</div></div></div></td><td class="small">' + esc(u.login || u.id) + (u.email && u.email.toLowerCase() !== (u.login || '').toLowerCase() ? '<div class="muted">' + esc(u.email) + '</div>' : '') + '</td><td><span class="b ' + (u.role === 'owner' ? 'b-role' : u.role === 'visitor' ? 'b-ns' : 'b-ip') + '">' + esc(roleName(u.role)) + '</span></td><td class="nowrap">' + (u.phone ? esc(u.phone) : '<span class="muted">—</span>') + '</td><td>' + (u.active ? 'Active' : '<span class="muted">Inactive</span>') + '</td><td class="right"><button class="btn sm" data-uedit="' + esc(u.id) + '">Edit</button></td></tr>';
+        return '<tr><td><div class="row" style="flex-wrap:nowrap;gap:8px"><img class="avatar sm" src="emblem.png" alt=""><div><b>' + esc(u.name) + '</b><div class="small muted">' + esc(u.title) + '</div></div></div></td><td class="small">' + esc(u.login || u.id) + (u.email && u.email.toLowerCase() !== (u.login || '').toLowerCase() ? '<div class="muted">' + esc(u.email) + '</div>' : '') + '</td><td><span class="b ' + (u.role === 'owner' ? 'b-role' : u.role === 'visitor' ? 'b-ns' : 'b-ip') + '">' + esc(roleName(u.role)) + '</span></td><td class="nowrap">' + (u.phone ? esc(u.phone) : '<span class="muted">—</span>') + '</td><td>' + (u.active ? 'Active' : '<span class="muted">Inactive</span>') + '</td><td class="right"><button class="btn sm" data-uedit="' + esc(u.id) + '">Edit</button></td></tr>';
       }).join('') + '</tbody></table></div></div>';
     h += '<div class="card card-pad" style="margin-bottom:16px"><h3 style="margin-bottom:8px">WhatsApp team group</h3><div class="row"><input type="text" id="waGroup" value="' + esc(groupLink()) + '" placeholder="https://chat.whatsapp.com/..." style="flex:1;min-width:240px"><button class="btn primary" id="waGroupSave">Save</button></div>' +
       '<div class="small muted" style="margin-top:6px">Used by the “Team group” buttons. Stored in the Google Sheet, not in the public website files.</div></div>';
@@ -1343,7 +1405,7 @@
     $('#addProj').onclick = function () { projectForm(null); };
     $$('[data-uedit]', v).forEach(function (b) { b.onclick = function () { userForm(user(b.getAttribute('data-uedit'))); }; });
     $$('[data-pedit]', v).forEach(function (b) { b.onclick = function () { projectForm(project(b.getAttribute('data-pedit'))); }; });
-    $('#exT').onclick = function () { exportTasks(S.tasks); };
+    $('#exT').onclick = function () { api('exportTasks').then(function (r) { exportTasks(r.tasks); }).catch(function (e) { toast(e.message, true); }); };
     $('#exR').onclick = function () { exportReports(S.reports); };
     if ($('#resetDemo')) $('#resetDemo').onclick = function () {
       if (!confirm('Erase all demo data in this browser and start fresh?')) return;
@@ -1358,7 +1420,7 @@
         '<label class="f"><span class="req">Full name</span><input type="text" name="name" value="' + esc(u.name) + '"></label></div>' +
         '<div class="grid2"><label class="f"><span>Login (what they type as User ID – usually email)</span><input type="text" name="login" value="' + esc(u.login || (isNew ? '' : u.id)) + '" autocapitalize="off" spellcheck="false" placeholder="name@gmail.com"></label>' +
         '<label class="f"><span>Email(s) – extra emails also work for login, separate with commas</span><input type="text" name="email" value="' + esc(u.email) + '" placeholder="a@gmail.com, b@gmail.com"></label></div>' +
-        '<div class="grid2"><label class="f"><span>Role</span><select name="role">' + opts(Object.keys(S.roles || Core.ROLES).map(function (r) { return { v: r, l: roleName(r) }; }), u.role) + '</select></label>' +
+        '<div class="grid2"><label class="f"><span>Role</span><select name="role">' + opts(Object.keys(S.roles || CORE.ROLES).map(function (r) { return { v: r, l: roleName(r) }; }), u.role) + '</select></label>' +
         '<label class="f"><span>Designation</span><input type="text" name="title" value="' + esc(u.title) + '" placeholder="e.g. Site Engineer"></label></div>' +
         '<div class="small muted" style="margin:-6px 0 10px">Project Manager: choose role “Manager” and write “Project Manager” as the designation.</div>' +
         '<div class="grid2"><label class="f"><span>WhatsApp number</span><input type="text" name="phone" value="' + esc(u.phone) + '" placeholder="+91 98XXXXXXXX"></label>' +
@@ -1431,7 +1493,7 @@
       '<button type="button" class="btn" data-sh="copy">Copy message</button></div>' +
       (gl ? '<div class="small muted" style="margin:0 0 10px">WhatsApp cannot pre-fill a group message: the text is copied and the group opens – just paste and send.</div>' : '<div class="small muted" style="margin:0 0 10px">Owner can add the team group link under Admin.</div>') +
       '<div class="section-t">Send to a person</div>' + (contacts.length ? contacts.map(function (c) {
-        return '<div class="li" style="cursor:default' + (sug.indexOf(c.key) >= 0 ? ';background:var(--gold-soft)' : '') + '"><img class="avatar sm" src="logo.png" alt=""><div class="grow"><b>' + esc(c.name) + '</b>' +
+        return '<div class="li" style="cursor:default' + (sug.indexOf(c.key) >= 0 ? ';background:var(--gold-soft)' : '') + '"><img class="avatar sm" src="emblem.png" alt=""><div class="grow"><b>' + esc(c.name) + '</b>' +
           (sug.indexOf(c.key) >= 0 ? ' <span class="b b-role">suggested</span>' : '') + '<div class="small muted">' + esc(c.sub) + ' · ' + esc(c.phone) + '</div></div><button type="button" class="btn sm green" data-wa-to="' + esc(c.num) + '">✆ WhatsApp</button></div>';
       }).join('') : '<div class="empty">No WhatsApp numbers saved yet – add them in Admin → Users and in Sub-contractors.</div>') +
       '<div class="row" style="margin-top:10px"><input type="text" data-sh-other placeholder="Any other number, e.g. 98XXXXXXXX" style="flex:1;min-width:180px"><button type="button" class="btn sm" data-sh="other">✆ WhatsApp</button></div>';
@@ -1808,7 +1870,7 @@
       var st = respStatus(t, id), r = m[id] || {}, lab = RESP_LABEL[st] || RESP_LABEL.pending;
       var extra = '';
       if (st === 'modify') extra = '<div class="small">Asked for: ' + (r.planned_start ? 'start ' + esc(fmtDT(r.planned_start)) + ' ' : '') + (r.due_at ? 'target ' + esc(fmtDT(r.due_at)) : '') + ' <span class="muted">(waiting for approval)</span></div>';
-      return '<div class="conf-row"><img class="avatar sm" src="logo.png" alt=""><div class="grow"><b>' + esc(uname(id)) + '</b>' + (id === t.completed_by ? ' <span class="b b-co">completed it</span>' : '') +
+      return '<div class="conf-row"><img class="avatar sm" src="emblem.png" alt=""><div class="grow"><b>' + esc(uname(id)) + '</b>' + (id === t.completed_by ? ' <span class="b b-co">completed it</span>' : '') +
         (r.note ? '<div class="small muted">“' + esc(r.note) + '”</div>' : '') + extra + '</div><span class="b ' + lab[1] + '">' + lab[0] + '</span>' + (r.at && st !== 'pending' ? '<span class="small muted nowrap">' + esc(rel(r.at)) + '</span>' : '') + '</div>';
     }).join('') + '</div>';
     if (mine) {
@@ -1862,7 +1924,7 @@
         mine.map(function (t) {
           return '<div class="li" data-task="' + esc(t.id) + '"><div class="grow"><div><span class="code">' + esc(t.code) + '</span> <b>' + esc(t.title) + '</b>' + prBadge(t.priority) + '</div>' +
             '<div class="small muted">' + esc(pname(t.project_id)) + ' · from ' + esc(uname(t.created_by)) + (t.due_at ? ' · target ' + esc(fmtDT(t.due_at)) : '') + (asgIds(t).length > 1 ? ' · with ' + esc(asgIds(t).filter(function (i) { return i !== me().id; }).map(uname).join(', ')) : '') + '</div></div>' +
-            '<button class="btn sm green" data-qconf="' + esc(t.id) + '">✓ Confirm</button><span class="small muted">or open to ask for a change / decline</span></div>';
+            '<div class="li-act"><button class="btn sm green" data-qconf="' + esc(t.id) + '">✓ Confirm</button><span class="small muted hide-m">or open to ask for a change / decline</span></div></div>';
         }).join('') + '</div>';
     }
     if (canPlan()) {
@@ -1933,7 +1995,7 @@
         return '<td class="at at-' + st + '" title="' + tip + '"' + (top && st !== 'future' && st !== 'off' && st !== 'na' ? ' data-att="' + esc(u.id) + '|' + d + '"' : '') + '>' + ATT_LAB[st] + (st === 'present' && a && a.first_at ? '<small>' + esc(timeIST(a.first_at)) + '</small>' : '') + '</td>';
       }).join('');
       var tot = c.present + c.absent;
-      return '<tr><td class="att-name"><img class="avatar sm" src="logo.png" alt=""> <b>' + esc(u.name.split(' ')[0]) + '</b></td>' + cells + '<td class="sum">' + c.present + '</td><td class="sum"' + (c.absent ? ' style="color:var(--red);font-weight:700"' : '') + '>' + c.absent + '</td><td class="sum">' + (c.leave + c.holiday) + '</td><td class="sum">' + (tot ? Math.round(c.present / tot * 100) + '%' : '—') + '</td></tr>';
+      return '<tr><td class="att-name"><img class="avatar sm" src="emblem.png" alt=""> <b>' + esc(u.name.split(' ')[0]) + '</b></td>' + cells + '<td class="sum">' + c.present + '</td><td class="sum"' + (c.absent ? ' style="color:var(--red);font-weight:700"' : '') + '>' + c.absent + '</td><td class="sum">' + (c.leave + c.holiday) + '</td><td class="sum">' + (tot ? Math.round(c.present / tot * 100) + '%' : '—') + '</td></tr>';
     }).join('') + '</tbody></table></div><div class="card-pad small muted row" style="gap:14px"><span><i class="key" style="background:var(--green)"></i> P present</span><span><i class="key" style="background:var(--red)"></i> A unattended (no login)</span><span><i class="key" style="background:#e0a33a"></i> L leave · H holiday</span><span>… today, not logged in yet</span></div></div>';
     v.innerHTML = h;
     $$('[data-month]', v).forEach(function (b) { b.onclick = function () { ui.att.month = b.getAttribute('data-month'); viewAttendance(v); }; });
@@ -1986,7 +2048,7 @@
       (sRow ? '<div class="star"><div class="star-ic">⭐</div><div><div class="small muted">Star performer – ' + esc(cur.label) + ' (so far)</div><b style="font-size:16px">' + esc(uname(sRow.user_id)) + '</b> <span class="b b-co">' + sRow.score + ' / 100</span></div></div>' : '') +
       (pRow ? '<div class="star prev"><div class="star-ic">🏅</div><div><div class="small muted">Star of ' + esc(prev.label) + '</div><b>' + esc(uname(pRow.user_id)) + '</b> <span class="b b-ns">' + pRow.score + ' / 100</span></div></div>' : '') + '</div>';
     h += rows.length ? rows.map(function (r, i) {
-      return '<div class="li rank-row" data-score="' + esc(r.user_id) + '"><div class="rank-no">' + medal(i) + '</div><img class="avatar sm" src="logo.png" alt=""><div class="grow"><b>' + esc(uname(r.user_id)) + '</b>' + (r.user_id === me().id ? ' <span class="b b-role">you</span>' : '') +
+      return '<div class="li rank-row" data-score="' + esc(r.user_id) + '"><div class="rank-no">' + medal(i) + '</div><img class="avatar sm" src="emblem.png" alt=""><div class="grow"><b>' + esc(uname(r.user_id)) + '</b>' + (r.user_id === me().id ? ' <span class="b b-role">you</span>' : '') +
         '<div class="small muted">' + r.n.done + ' of ' + r.n.assigned + ' tasks done · attendance ' + pct(r.comps.att) + ' · on-time ' + pct(r.comps.timely) + '</div><div class="bar" style="height:6px;margin-top:4px"><i style="width:' + (r.score || 0) + '%;background:' + scoreColor(r.score) + '"></i></div></div>' +
         '<div class="rank-sc" style="color:' + scoreColor(r.score) + '">' + (r.score == null ? '—' : r.score) + '</div></div>';
     }).join('') : '<div class="empty">No data yet this month.</div>';
@@ -2056,7 +2118,9 @@
     if (!sq.order || sq.order.length !== saved.length || sq.order.some(function (id) { return saved.indexOf(id) < 0; })) sq.order = saved.slice();
     var changed = sq.order.join() !== saved.join(), pos = {}; sq.order.forEach(function (id, i) { pos[id] = i; });
     var pendSeq = (S.requests || []).filter(function (q) { return q.type === 'reorder' && q.status === 'pending' && q.project_id === sq.project; });
-    var closed = site.filter(function (t) { return !isOpen(t); });
+    sq.hist = sq.hist || {};
+    var HX = sq.hist[sq.project];
+    var closed = HX ? HX.tasks : site.filter(function (t) { return !isOpen(t); });
     var h = '<div class="page-head"><div><h2>Sequence Plan</h2><div class="sub">' + (sq.tab === 'history' ? 'Everything finished on this site since day 1, with who did it, how efficiently and how it was rated.' :
       'Upcoming &amp; pending work in order. ' + (mayMove ? 'Drag the <b>⠿</b> handle to move a task, then confirm.' : 'Planned by the Owner / Manager.')) + '</div></div><div class="spacer"></div>' +
       '<select id="sqp" style="width:auto;min-width:220px">' + opts(projects.map(function (p) { return { v: p.id, l: p.name }; }), sq.project) + '</select>' +
@@ -2085,14 +2149,15 @@
             '<td class="nowrap small">' + (t.completed_at ? fmtDT(t.completed_at) : fmtDT(t.updated_at)) + '</td><td class="num">' + (isDone(t) ? dur(resolutionMs(t)) : '—') + '</td><td class="num"' + (ef != null ? ' style="color:' + (ef >= 100 ? 'var(--green)' : 'var(--red)') + ';font-weight:700"' : '') + '>' + (ef == null ? '—' : ef + '%') + '</td>' +
             '<td>' + (Number(t.rating) ? starsHtml(t.rating) : '<span class="muted">—</span>') + '</td><td class="small">' + acc + '</td></tr>';
         }).join('') : '<tr><td colspan="9" class="empty">Nothing finished on this site yet.</td></tr>') + '</tbody></table></div></div>';
-      var revs = S.seqRevisions.filter(function (r) { return r.project_id === sq.project; }).sort(function (a, b) { return a.at < b.at ? 1 : -1; });
+      var revs = (HX ? HX.revisions : S.seqRevisions).filter(function (r) { return r.project_id === sq.project; }).sort(function (a, b) { return a.at < b.at ? 1 : -1; });
       h += '<div class="card"><div class="card-head"><h3>Sequence change log</h3></div><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Rev</th><th>Date</th><th>By</th><th>Reason</th><th>Old order → New order</th></tr></thead><tbody>' +
         (revs.length ? revs.map(function (r) { return '<tr><td><b>R' + esc(r.rev_no) + '</b></td><td class="nowrap">' + fmtDT(r.at) + '</td><td>' + esc(uname(r.user_id)) + (r.approved_by ? '<div class="small muted">approved by ' + esc(uname(r.approved_by)) + '</div>' : '') + '</td><td>' + esc(r.reason || '—') + '</td><td class="small"><div class="muted">' + esc(r.old_value) + '</div><div>→ ' + esc(r.new_value) + '</div></td></tr>'; }).join('')
           : '<tr><td colspan="5" class="empty">No changes yet – original sequence.</td></tr>') + '</tbody></table></div></div>';
     }
     v.innerHTML = h;
     $('#sqp').onchange = function () { sq.project = this.value; sq.order = null; sq.reason = ''; viewSequence(v); };
-    $$('[data-tab]', v).forEach(function (b) { b.onclick = function () { sq.tab = b.getAttribute('data-tab'); viewSequence(v); }; });
+    $$('[data-tab]', v).forEach(function (b) { b.onclick = function () { sq.tab = b.getAttribute('data-tab'); if (sq.tab === 'history') delete sq.hist[sq.project]; viewSequence(v); }; });
+    if (sq.tab === 'history' && !HX) { var hpid = sq.project; api('siteHistory', { project_id: hpid }, true).then(function (r) { sq.hist[hpid] = r.history; if (route() === 'sequence' && sq.project === hpid) viewSequence(v); }).catch(function (e) { toast(e.message, true); }); }
     if ($('#sqNew')) $('#sqNew').onclick = function () { taskForm(null, { project_id: sq.project }); };
     if ($('#sqWa')) $('#sqWa').onclick = function () { openShare({ title: '✆ Share work plan · ' + pname(sq.project), text: planMsg(sq.project) }); };
     $$('.drag', v).forEach(function (hd) {
@@ -2159,38 +2224,43 @@
   }
 
   /* ================= boot & polling ================= */
+  function typing() { return document.activeElement && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName); }
   function quietRefresh() {
-    if (!S || modals.length || document.hidden || busy) return Promise.resolve();
-    if (document.activeElement && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return Promise.resolve();
-    if (route() === 'summary') return Promise.resolve();
-    return api('state', {}, true).then(render).catch(function () { });
+    if (!S || document.hidden) return Promise.resolve();
+    return api('state', {}, true).then(function () { if (!modals.length && !typing() && route() !== 'summary') render(); else updateTitle(); }).catch(function () { });
   }
   function nativeAlert(n) {
     try { if (window.Notification && Notification.permission === 'granted') new Notification(n.title, { body: n.body || '', icon: 'logo.png', tag: n.id }); } catch (e) { }
   }
   window.addEventListener('hashchange', function () { if (S) { closeAllModals(); render(); } });
-  setInterval(quietRefresh, 60000);
-  // every 20 s: look for new notifications / approvals / visitors (only while the tab is visible)
-  setInterval(function () {
-    if (!S || isVisitor() || document.hidden) return;
+  var checking = false;
+  function checkForChanges() {
+    if (!S || document.hidden || checking || busy) return;
+    checking = true;
     api('counts', {}, true).then(function (r) {
       var c = r.counts, known = { visitors: canPlan() ? pendingVisitors().length : 0, requests: canPlan() ? pendingFor().length : 0, notes: unreadCount() };
-      if (c.visitors !== known.visitors || c.requests !== known.requests || c.notes !== known.notes) {
-        var seen = {}; (S.notifications || []).forEach(function (n) { seen[n.id] = 1; });
-        api('state', {}, true).then(function () {
-          var fresh = (S.notifications || []).filter(function (n) { return !n.read && !seen[n.id]; });
-          fresh.slice(0, 3).forEach(nativeAlert);
-          if (fresh.length) toast('🔔 ' + fresh[0].title + (fresh.length > 1 ? '  (+' + (fresh.length - 1) + ' more)' : ''));
-          else if (c.visitors > known.visitors) toast('🔔 A visitor is waiting for your approval');
-          if (!modals.length && !(document.activeElement && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName))) render(); else updateTitle();
-        });
-      }
-    }).catch(function () { });
-  }, 20000);
-  document.addEventListener('visibilitychange', function () { if (!document.hidden) quietRefresh(); });
+      var changed = (c.rev && c.rev !== S.rev) || c.visitors !== known.visitors || c.requests !== known.requests || c.notes !== known.notes;
+      if (!changed) return;
+      var seen = {}; (S.notifications || []).forEach(function (n) { seen[n.id] = 1; });
+      return api('state', {}, true).then(function () {
+        var fresh = (S.notifications || []).filter(function (n) { return !n.read && !seen[n.id]; });
+        fresh.slice(0, 3).forEach(nativeAlert);
+        if (fresh.length) toast('🔔 ' + fresh[0].title + (fresh.length > 1 ? '  (+' + (fresh.length - 1) + ' more)' : ''));
+        else if (c.visitors > known.visitors) toast('🔔 A visitor is waiting for your approval');
+        if (!modals.length && !typing() && route() !== 'summary') render(); else updateTitle();
+      });
+    }).catch(function () { }).then(function () { checking = false; });
+  }
+  setInterval(checkForChanges, 20000);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) checkForChanges(); });
+  window.addEventListener('online', function () { checkForChanges(); });
 
   if (DEMO) demoSeed();
   if (!token) renderLogin();
+  else if (!DEMO && loadCache()) {   // instant start from the last copy, then refresh in the background
+    S = loadCache(); render();
+    api('state', {}, true).then(function () { if (!modals.length && !typing()) render(); }).catch(function (e) { if (!e.silent && token) toast(e.message, true); });
+  }
   else api('state').then(function () { render(); }).catch(function (e) {
     if (e.silent || !token) return;
     $app.innerHTML = '<div class="boot">' + esc(e.message) + ' <button class="btn" onclick="location.reload()">Retry</button></div>';

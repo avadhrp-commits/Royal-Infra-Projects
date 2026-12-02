@@ -5,18 +5,32 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="robots" content="noindex, nofollow">
   <meta name="theme-color" content="#13233f">
-  <link rel="icon" type="image/png" href="favicon.png">
-  <link rel="apple-touch-icon" href="logo.png">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="RIP Tasks">
+  <meta name="format-detection" content="telephone=no">
+  <link rel="preconnect" href="https://script.google.com" crossorigin>
+  <link rel="preconnect" href="https://script.googleusercontent.com" crossorigin>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/png" href="favicon.png?v=1.2.1">
+  <link rel="apple-touch-icon" href="logo.png?v=1.2.1">
   <title>Task Monitor · Royal Infra Projects</title>
-  <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="app.css?v=1.2.1">
 </head>
 <body>
   <div id="app">
     <div class="boot">Loading…</div>
   </div>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script src="config.js"></script>
-  <script src="core.js"></script>
-  <script src="app.js"></script>
+  <script src="config.js?v=1.2.1"></script>
+  <script>
+    // core.js (the business logic) is only needed in demo mode; live mode talks to the server.
+    (function () {
+      var V = '1.2.1', demo = !((window.RIP_CONFIG || {}).API_URL) || /[?&]demo\b/.test(location.search);
+      function add(src) { var s = document.createElement('script'); s.src = src + '?v=' + V; s.async = false; document.body.appendChild(s); }
+      if (demo) add('core.js');
+      add('app.js');
+    })();
+  </script>
 </body>
 </html>

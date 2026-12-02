@@ -158,10 +158,21 @@
 <main id="main">
 
 <section class="hero">
-  <video class="hero-media" autoplay muted loop playsinline poster="assets/img/hero-poster.jpg">
-    <source src="assets/video/hero-loop.mp4" type="video/mp4">
-    <source src="assets/video/hero-loop.webm" type="video/webm">
-  </video>
+  <video class="hero-media" muted loop playsinline preload="none" poster="assets/img/hero-poster.jpg" data-hero-video></video>
+  <script>
+    /* Background video: only on wider screens with a good connection, and only after the page has loaded.
+       Phones and data-saver users see the poster image (saves 3-5 MB). */
+    (function () {
+      var v = document.querySelector("[data-hero-video]"), c = navigator.connection || {};
+      if (!v || window.matchMedia("(max-width: 900px)").matches || c.saveData || /(^|-)(2g|3g)$/.test(c.effectiveType || "")) return;
+      window.addEventListener("load", function () {
+        [["assets/video/hero-loop.mp4", "video/mp4"], ["assets/video/hero-loop.webm", "video/webm"]].forEach(function (x) {
+          var e = document.createElement("source"); e.src = x[0]; e.type = x[1]; v.appendChild(e);
+        });
+        v.autoplay = true; v.load(); var p = v.play(); if (p && p.catch) p.catch(function () { });
+      });
+    })();
+  </script>
   <div class="hero-scrim"></div>
   <svg class="hero-trace" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
   <path class="trace-path trace-bus" d="M -20 118 L 1460 118" />
