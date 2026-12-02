@@ -119,8 +119,36 @@
   function canAct(t) { return !isVisitor() && (canPlan() || isMineT(t, me().id) || supervisorOf(t) === me().id); }
   function roleName(r) { return (S.roles || CORE.ROLES)[r] || r; }
   function approverNames(r) { var n = S.users.filter(function (u) { return u.role === r && u.active; }).map(function (u) { return u.name.split(' ')[0]; }); return n.join(' / ') || (r === 'owner' ? 'Owner' : 'Manager'); }
-  function responseMs(t) { var a = ms(t.acknowledged_at || t.started_at); return isNaN(a) ? null : a - ms(t.assigned_at || t.created_at); }
-  function resolutionMs(t) { var c = ms(t.completed_at); return isNaN(c) ? null : c - ms(t.assigned_at || t.created_at); }
+  // a chained task ("starts after the previous task is completed") counts its time from when its clock started
+  function isChained(t) { return t.start_rule === 'after'; }
+  function isWaiting(t) { return isChained(t) && !t.planned_start && isOpen(t); }
+  function clockStart(t) { var a0 = ms(t.assigned_at || t.created_at); return isChained(t) && t.planned_start ? Math.max(a0, ms(t.planned_start)) : a0; }
+  function responseMs(t) { var a = ms(t.acknowledged_at || t.started_at); return isNaN(a) ? null : Math.max(0, a - clockStart(t)); }
+  function resolutionMs(t) { var c = ms(t.completed_at); return isNaN(c) ? null : Math.max(0, c - clockStart(t)); }
+  function durHText(h) { h = Number(h) || 0; return h >= 24 && h % 24 === 0 ? (h / 24) + ' day' + (h === 24 ? '' : 's') : h + ' h'; }
+  function clockFmt(msv) {
+    var s0 = Math.max(0, Math.floor(Math.abs(msv) / 1000)), d = Math.floor(s0 / 86400), h = Math.floor(s0 % 86400 / 3600), m = Math.floor(s0 % 3600 / 60), sec = s0 % 60;
+    return (d ? d + 'd ' : '') + p2(h) + ':' + p2(m) + ':' + p2(sec);
+  }
+  /** Live countdown chip for an open task (updated every second by tickClocks). */
+  function clockHtml(t) {
+    if (!isOpen(t)) return '';
+    if (isWaiting(t)) { var pd = task(t.depends_on); return '<span class="clk wait" title="Starts automatically when the previous task is completed">⏳ waits for ' + esc(pd ? pd.code : 'previous task') + ' · ' + durHText(t.dur_h) + '</span>'; }
+    if (!t.due_at) return '';
+    return '<span class="clk" data-due="' + ms(t.due_at) + '"></span>';
+  }
+  function tickClocks() {
+    var n = now();
+    $$('[data-due]').forEach(function (el) {
+      var left = Number(el.getAttribute('data-due')) - n, over = left < 0;
+      el.className = 'clk ' + (over ? 'over' : left < 864e5 ? 'soon' : 'run');
+      el.textContent = (over ? '⚠ ' : '⏱ ') + clockFmt(left) + (over ? ' over' : ' left');
+    });
+    $$('[data-eta]').forEach(function (el) { el.textContent = clockFmt(Number(el.getAttribute('data-eta')) - n); });
+    $$('[data-ago]').forEach(function (el) { var s0 = Math.round((n - Number(el.getAttribute('data-ago'))) / 1000); el.textContent = s0 < 5 ? 'just now' : s0 < 90 ? s0 + 's ago' : Math.round(s0 / 60) + 'm ago'; });
+    var ld = $('#liveDot'); if (ld && lastSync) ld.classList.toggle('off', n - lastSync > 120000);
+  }
+  setInterval(tickClocks, 1000);
   function onTime(t) { return isDone(t) && (!t.due_at || ms(t.completed_at) <= ms(t.due_at)); }
   function avg(a) { return a.length ? a.reduce(function (x, y) { return x + y; }, 0) / a.length : null; }
   function pct(x) { return x == null ? '—' : Math.round(x * 100) + '%'; }
@@ -162,7 +190,7 @@
     try { Object.keys(localStorage).filter(function (k) { return k.indexOf('rip_demo_img_') === 0; }).forEach(function (k) { localStorage.removeItem(k); }); } catch (e) { }
   }
   function demoSeed() {
-    if (lsGet('rip_demo_version') === '6') return;
+    if (lsGet('rip_demo_version') === '7') return;
     demoReset();
     var env = demoEnv();
     Core.setup(env.store, [
@@ -187,7 +215,8 @@
     var mk = function (d, tk) { return call('saveTask', d, tk || A).task; };
     var t1 = mk({ title: 'Site survey & layout marking', project_id: pid, category: 'Site Work', priority: 'High', assignee: 'ss', planned_start: iso(-72 * H1), due_at: iso(-30 * H1), description: 'Total station survey and layout as per drawing R2.' });
     var t2 = mk({ title: 'Excavation for foundations', project_id: pid, category: 'Civil', priority: 'Normal', assignee: 'mp', subcontractor_id: subId, depends_on: t1.id, planned_start: iso(-20 * H1), due_at: iso(48 * H1) });
-    mk({ title: 'PCC below foundations', project_id: pid, category: 'Civil', priority: 'Normal', assignee: 'mp', subcontractor_id: subId, depends_on: t2.id, planned_start: iso(50 * H1), due_at: iso(96 * H1) });
+    var t3 = mk({ title: 'PCC below foundations', project_id: pid, category: 'Civil', priority: 'Normal', assignee: 'mp', subcontractor_id: subId, depends_on: t2.id, start_rule: 'after', dur_h: 36 });
+    mk({ title: 'Foundation bolt fixing & alignment', project_id: pid, category: 'Civil', priority: 'High', assignees: ['mp', 'hp'], depends_on: t3.id, start_rule: 'after', dur_h: 48 });
     var t4 = mk({ title: 'Cement & steel procurement', project_id: pid, category: 'Material / Procurement', priority: 'High', assignee: 'hp', due_at: iso(-5 * H1) });
     mk({ title: 'Transformer delivery inspection', project_id: pid, category: 'Quality', priority: 'Normal', assignee: 'ap', due_at: iso(6 * H1) });
     mk({ title: 'Labour licence renewal', project_id: gid, category: 'Approvals / Liaison', priority: 'Low', assignee: 'ss', due_at: iso(10 * 24 * H1) });
@@ -211,7 +240,7 @@
     mk({ title: 'HT line stringing – span 4 to 9', project_id: pid, category: 'Electrical', priority: 'High', assignees: ['hp', 'ss'], due_at: iso(60 * H1), description: 'Joint work of Harshal and Sahil.' });
     mk({ title: 'Earthing pit & tape laying', project_id: pid, category: 'Electrical', priority: 'Normal', assignees: ['ss', 'mp'], due_at: iso(100 * H1) });
     lsSet('rip_demo_sessions', '[]');
-    lsSet('rip_demo_version', '6');
+    lsSet('rip_demo_version', '7');
   }
   var READ_ONLY = ['state', 'counts', 'history', 'getImages', 'summary', 'siteHistory', 'exportTasks', 'ping'];
   function netCall(action, data, retries) {
@@ -251,7 +280,7 @@
         if (res.error === 'PASSWORD_CHANGE_REQUIRED') { if (S) S.me.must_change = true; forceChangePassword(); throw new Error('Please set your new password first'); }
         throw new Error(res.error || 'Unknown error');
       }
-      if (res.state) { S = res.state; saveCache(); }
+      if (res.state) { S = res.state; saveCache(); lastSync = Date.now(); }
       return res;
     }, function (e) { if (!quiet) setBusy(-1); throw e; });
   }
@@ -270,7 +299,7 @@
       '</form></div>';
     document.body.appendChild(ov);
     document.body.style.overflow = 'hidden';
-    var m = { el: ov, form: $('form', ov), close: function () { ov.remove(); var i = modals.indexOf(m); if (i >= 0) modals.splice(i, 1); if (!modals.length) document.body.style.overflow = ''; if (opts.onClose) opts.onClose(); } };
+    var m = { el: ov, form: $('form', ov), close: function () { ov.remove(); var i = modals.indexOf(m); if (i >= 0) modals.splice(i, 1); if (!modals.length) document.body.style.overflow = ''; if (opts.onClose) opts.onClose(); if (!modals.length) catchUp(); } };
     modals.push(m);
     $('.modal-close', ov).onclick = m.close;
     $$('[data-close]', ov).forEach(function (b) { b.onclick = m.close; });
@@ -346,6 +375,7 @@
       e.preventDefault();
       var btn = $('button', f); btn.disabled = true; btn.textContent = 'Signing in…';
       var uid = f.userid.value;
+      if (uid.trim().toLowerCase() !== 'visitor') askAlerts();
       api('login', { userid: uid, password: f.password.value, visitor_name: f.visitor_name.value }).then(function (r) {
         if (r.pending) {
           token = r.token; ssSet(VTOKEN_KEY, token); ssSet(VTOKEN_KEY + '_code', r.code);
@@ -387,6 +417,7 @@
     { id: 'tasks', label: 'Tasks', ic: '☰', who: 'all' },
     { id: 'emergency', label: 'Emergency', ic: '⚠', who: 'all' },
     { id: 'sequence', label: 'Sequence Plan', ic: '⇅', who: 'all' },
+    { id: 'eta', label: 'Live Completion', ic: '⏱', who: 'all' },
     { id: 'readings', label: 'Readings', ic: '⌖', who: 'team' },
     { id: 'subs', label: 'Sub-contractors', ic: '⚒', who: 'team' },
     { id: 'approvals', label: 'Approvals', ic: '✓', who: 'staff' },
@@ -436,9 +467,13 @@
       onOpen: function (m) {
         $$('.more-list a', m.el).forEach(function (l) { l.onclick = function () { m.close(); }; });
         if ($('[data-mpw]', m.el)) $('[data-mpw]', m.el).onclick = function () { m.close(); changePassword(false); };
+        if ($('[data-mal]', m.el)) $('[data-mal]', m.el).onclick = function () { askAlerts().then(function () { m.close(); render(); }); };
         $('[data-mlo]', m.el).onclick = function () { m.close(); logout(); };
       }
     });
+  }
+  function liveHtml() {
+    return '<button type="button" class="live-dot" id="liveDot" data-live title="Changes by others appear here automatically. Tap to refresh now."><i></i>Live <span class="small" id="liveAgo" data-ago="' + (lastSync || Date.now()) + '"></span></button>';
   }
   function profileBtn(compact) {
     var u = me(), first = esc(u.name.split(' ')[0]);
@@ -460,6 +495,7 @@
           var c = navCount(n.id);
           return '<a href="#' + n.id + '" class="' + (n.id === cur ? 'on' : '') + '"><span class="ic">' + n.ic + '</span>' + n.label + (c ? '<span class="count red">' + c + '</span>' : '') + '</a>';
         }).join('') + '</div>' : '') +
+        (isVisitor() || !alertsSupported() ? '' : '<div class="small muted" style="margin-top:12px">🔔 Device alerts: <b>' + ({ granted: 'on', denied: 'blocked – allow notifications for this site in the browser settings', 'default': 'off' }[Notification.permission] || 'off') + '</b>' + (Notification.permission === 'default' ? ' <button type="button" class="btn sm" data-mal>Turn on</button>' : '') + '</div>') +
         '<div class="row" style="margin-top:14px">' + (isVisitor() ? '' : '<button type="button" class="btn" data-mpw>🔒 Change password</button>') + '<button type="button" class="btn ghost-danger" data-mlo>Log out</button></div>',
       onOpen: function (m) {
         $$('.more-list a', m.el).forEach(function (l) { l.onclick = function () { m.close(); }; });
@@ -495,18 +531,22 @@
     var vis = isVisitor();
     $app.innerHTML =
       '<div class="shell">' +
-      '<aside class="side">' + brand + profileBtn(false) + navHtml(cur) + '</aside>' +
+      '<aside class="side">' + brand + profileBtn(false) + liveHtml() + navHtml(cur) + '</aside>' +
       '<div class="main">' +
-      '<header class="topbar"><div class="row tb-row">' + profileBtn(true) + brand + '</div>' + navHtml(cur) + '</header>' +
-      (DEMO ? '<div class="demo-banner no-print"><b>Demo mode:</b> sample data saved only in this browser.</div>' : '') +
+      '<header class="topbar"><div class="row tb-row">' + profileBtn(true) + brand + '<span class="spacer"></span>' + liveHtml() + '</div>' + navHtml(cur) + '</header>' +
+      (DEMO ? '<div class="demo-banner no-print"><b>Demo mode:</b> sample data saved only in this browser.</div>' : '') + alertsBanner() +
       (vis ? '<div class="demo-banner no-print" style="background:var(--blue-soft);color:var(--blue);border-color:#c9daf6">' + (isMonitor() ? '<b>Read-only monitoring access</b> · Special Visitor &amp; Monitor. You can view everything shared with you; nothing can be changed from this login.' : '<b>View-only access</b> approved by the Owner. It ends when you close this tab.') + '</div>' : '') +
       '<div class="content" id="view"></div></div></div>' + bottomNav(cur);
     $$('[data-act=logout]').forEach(function (b) { b.onclick = logout; });
     $$('[data-more]').forEach(function (b) { b.onclick = function (e) { e.preventDefault(); moreSheet(cur); }; });
     $$('[data-act=pw]').forEach(function (b) { b.onclick = function () { changePassword(false); }; });
     $$('[data-profile]').forEach(function (b) { b.onclick = function () { profileSheet(cur); }; });
+    $$('[data-live]').forEach(function (b) { b.onclick = function () { b.classList.add('spin'); checkForChanges(true); quietRefresh().then(function () { toast('Up to date'); }); }; });
+    $$('[data-alerts]').forEach(function (b) { b.onclick = function () { askAlerts().then(function () { render(); }); }; });
+    $$('[data-alerts-hide]').forEach(function (b) { b.onclick = function () { lsSet('rip_alerts_hide', '1'); render(); }; });
+    tickClocks();
     var v = $('#view');
-    ({ dashboard: viewDashboard, mywork: viewMyWork, tasks: viewTasks, emergency: viewEmergency, sequence: viewSequence, subs: viewSubs,
+    ({ dashboard: viewDashboard, mywork: viewMyWork, tasks: viewTasks, emergency: viewEmergency, sequence: viewSequence, eta: viewEta, subs: viewSubs,
       readings: viewReadings, broadcast: viewBroadcast, notifications: viewNotifications, attendance: viewAttendance, training: viewTraining, approvals: viewApprovals, reports: viewReports, performance: viewPerformance, summary: viewSummary, access: viewAccess, admin: viewAdmin })[cur](v);
     if (render._last === cur) window.scrollTo(0, scrollY);
     render._last = cur;
@@ -623,7 +663,7 @@
         '<div class="bar">' + seg(r.c.od, 'var(--red)', 'Overdue') + seg(r.c.ip, 'var(--blue)', 'In progress') + seg(r.c.oh, '#e0a33a', 'On hold') + seg(r.c.ns, '#b8c0cc', 'Not started') + '</div></div>';
     }).join('') + '<div class="row small muted" style="gap:14px">' + key('var(--red)', 'Overdue') + key('var(--blue)', 'In progress') + key('#e0a33a', 'On hold') + key('#b8c0cc', 'Not started') + '</div>';
   }
-  var KIND = { created: 'created the task', update: 'posted an update', start: 'started work', hold: 'put on hold', complete: 'marked completed', verify: 'verified', reopen: 'reopened', cancel: 'cancelled', ack: 'acknowledged', revised: 'revised the plan', request: 'requested a change', rejected: 'rejected a change request' };
+  var KIND = { clock: '⏱ timer', created: 'created the task', update: 'posted an update', start: 'started work', hold: 'put on hold', complete: 'marked completed', verify: 'verified', reopen: 'reopened', cancel: 'cancelled', ack: 'acknowledged', revised: 'revised the plan', request: 'requested a change', rejected: 'rejected a change request' };
   function activityHtml(list) {
     if (!list.length) return '<div class="empty">No activity yet.</div>';
     return list.map(function (u) {
@@ -771,11 +811,11 @@
         '<div class="c-code code">' + esc(t.code) + '</div>' +
         '<div class="c-title" style="min-width:0"><div class="tl-title">' + esc(t.title) + '</div><div class="tl-meta">' + esc(pname(t.project_id)) + ' · #' + t.seq + ' · ' + esc(t.category) +
         (t.subcontractor_id ? ' · ⚒ ' + esc(subname(t.subcontractor_id)) : '') + (t.revision ? ' · R' + t.revision : '') +
-        (dep && !isDone(dep) && isOpen(t) ? ' · <span style="color:var(--amber)">waits on ' + esc(dep.code) + '</span>' : '') + '</div></div>' +
+        (dep && !isDone(dep) && isOpen(t) && !isChained(t) ? ' · <span style="color:var(--amber)">waits on ' + esc(dep.code) + '</span>' : '') + '</div></div>' +
         '<div class="c-who">' + esc(anames(t)) + '</div>' +
         '<div class="c-pr">' + prBadge(t.priority) + '</div>' +
         '<div class="c-st">' + statusBadge(t.status) + (needConfirm(t) ? ' <span class="b b-oh">Confirm?</span>' : '') + '<div class="prog' + (isDone(t) ? ' done' : '') + '"><i style="width:' + t.progress + '%"></i></div></div>' +
-        '<div class="c-due small"><div class="due">' + (t.due_at ? fmtDT(t.due_at) : '—') + '</div><div class="muted">' + (od ? '<span style="color:var(--red)">overdue ' + rel(t.due_at).replace(' ago', '') + '</span>' : (isOpen(t) && t.due_at ? rel(t.due_at) : '')) + '</div></div></div>';
+        '<div class="c-due small"><div class="due">' + (t.due_at ? fmtDT(t.due_at) : (isWaiting(t) ? 'after ' + esc(dep ? dep.code : 'previous') : '—')) + '</div><div>' + (isOpen(t) ? clockHtml(t) : '') + '</div></div></div>';
     }).join('') : '<div class="empty">No tasks match these filters.</div>';
     if (list.length > shown.length) h += '<div class="card-pad"><button class="btn block" id="moreTasks">Show more (' + (list.length - shown.length) + ' more)</button></div>';
     h += '</div>';
@@ -825,6 +865,8 @@
     }
     var projList = projects.slice(); if (t.project_id && project(t.project_id) && !project(t.project_id).active) projList.push(project(t.project_id));
     var curSub = t.subcontractor_id || preset.subcontractor_id || '';
+    var chained = t.start_rule === 'after' || preset.start_rule === 'after';
+    var durH0 = Number(t.dur_h) || (DEADLINE_DAYS[pri] || 10) * 24, durU = durH0 % 24 === 0 ? 'd' : 'h', durN = durU === 'd' ? durH0 / 24 : durH0;
     if (curSub && !subs.some(function (x) { return x.id === curSub; }) && sub(curSub)) subs = subs.concat([sub(curSub)]);
     openModal({
       title: isNew ? (pri === 'Emergency' ? '⚠ Raise Emergency' : 'New Task') : (plan ? 'Edit ' : 'Propose change to ') + esc(t.code),
@@ -837,9 +879,13 @@
         '<div class="f"><span class="req" style="display:block;font-size:12px;font-weight:600;color:#344054;margin-bottom:4px">Responsible officers – tick one or more</span><div class="asg-grid" id="tfAsg">' + asgBoxes + '</div><div class="small muted" style="margin-top:4px">Any ticked person can update the task, mark it complete, or ask for a change – within their own role limits. Each person is asked to confirm.</div></div>' +
         '<div class="grid2"><label class="f"><span>Sub-contractor (executes the work)</span><select name="subcontractor_id" id="tfSub">' + opts(subs.map(function (x) { return { v: x.id, l: x.name + (x.trade ? ' – ' + x.trade : '') }; }), curSub, '— own team —') + '</select></label>' +
         '<label class="f"><span>Depends on (previous step)</span><select name="depends_on" id="tfDep">' + depOptions(pid) + '</select></label></div>' +
+        '<label class="f"><span>When does this task start?</span><select name="start_rule" id="tfRule">' + opts([{ v: '', l: '📅 On the planned start date' }, { v: 'after', l: '⏱ Only after the previous task (Depends on) is completed' }], chained ? 'after' : '') + '</select></label>' +
+        '<div class="grid2' + (chained ? '' : ' hidden') + '" id="tfDurRow"><label class="f"><span class="req">Time allowed once it starts</span><input type="number" name="dur_n" id="tfDurN" min="0.5" step="0.5" value="' + durN + '"></label>' +
+        '<label class="f"><span>Unit</span><select name="dur_u" id="tfDurU">' + opts([{ v: 'h', l: 'hours' }, { v: 'd', l: 'days' }], durU) + '</select></label></div>' +
+        '<div class="note-box' + (chained ? '' : ' hidden') + '" id="tfDurNote">The timer for this task starts only when the previous task is marked completed. Start and target are then set automatically and the responsible officers are alerted.</div>' +
         '<div class="grid3"><label class="f"><span>Priority</span><select name="priority" id="tfPri">' + opts(CORE.PRIORITIES, pri) + '</select></label>' +
-        '<label class="f"><span>Planned start</span><input type="datetime-local" name="planned_start" id="tfStart" value="' + esc(isNew ? startNow : toLocalInput(t.planned_start)) + '"></label>' +
-        '<label class="f"><span>Target completion' + (isNew ? ' <span class="muted">(auto from priority – change if needed)</span>' : '') + '</span><input type="datetime-local" name="due_at" id="tfDue" value="' + esc(isNew ? defaultDue(pri, startNow) : toLocalInput(t.due_at)) + '"></label></div>' +
+        '<label class="f' + (chained ? ' hidden' : '') + '" id="tfStartL"><span>Planned start</span><input type="datetime-local" name="planned_start" id="tfStart" value="' + esc(isNew ? startNow : toLocalInput(t.planned_start)) + '"></label>' +
+        '<label class="f' + (chained ? ' hidden' : '') + '" id="tfDueL"><span>Target completion' + (isNew ? ' <span class="muted">(auto from priority – change if needed)</span>' : '') + '</span><input type="datetime-local" name="due_at" id="tfDue" value="' + esc(isNew ? defaultDue(pri, startNow) : toLocalInput(t.due_at)) + '"></label></div>' +
         (isNew ? '<div class="small muted" style="margin:-6px 0 12px">Default deadline: Low – 1 month · Normal – 10 days · High – 3 days · Emergency – tomorrow.</div>' : '') +
         (exec ? '' : '<label class="f"><span>Difficulty – 1 easy … 5 hard (used for scoring)</span><select name="difficulty">' + opts([1, 2, 3, 4, 5].map(function (n) { return { v: n, l: n + (n === 1 ? ' – easy' : n === 3 ? ' – medium' : n === 5 ? ' – very hard' : '') }; }), t.difficulty || 3) + '</select></label>') +
         '<label class="f"><span>Description / instructions</span><textarea name="description" rows="4">' + esc(t.description) + '</textarea></label>' +
@@ -847,6 +893,15 @@
       submit: isNew ? (pri === 'Emergency' ? 'Raise Emergency' : (plan ? 'Create Task' : 'Send for approval')) : (plan ? 'Save changes' : 'Send for approval'),
       onOpen: function (m) {
         $('#tfProject', m.el).onchange = function () { $('#tfDep', m.el).innerHTML = depOptions(this.value); };
+        var ruleEl = $('#tfRule', m.el), durTouched = !isNew;
+        var showRule = function () {
+          var on = ruleEl.value === 'after';
+          ['#tfDurRow', '#tfDurNote'].forEach(function (s0) { $(s0, m.el).classList.toggle('hidden', !on); });
+          ['#tfStartL', '#tfDueL'].forEach(function (s0) { $(s0, m.el).classList.toggle('hidden', on); });
+        };
+        ruleEl.onchange = showRule;
+        $('#tfDurN', m.el).oninput = function () { durTouched = true; };
+        $('#tfPri', m.el).addEventListener('change', function () { if (!durTouched) { $('#tfDurN', m.el).value = DEADLINE_DAYS[this.value] || 10; $('#tfDurU', m.el).value = 'd'; } });
         $('#tfSub', m.el).onchange = function () { var x = sub(this.value); if (x && !exec && !$$('.asg-cb:checked', m.el).length) { var cb = $('.asg-cb[data-uid="' + x.supervisor + '"]', m.el); if (cb) cb.checked = true; } };
         if (isNew) {
           var dueEdited = false, dueEl = $('#tfDue', m.el), startEl = $('#tfStart', m.el), priEl = $('#tfPri', m.el);
@@ -859,6 +914,12 @@
         if (!isNew) d.id = t.id;
         d.assignees = $$('.asg-cb:checked', m.el).map(function (c) { return c.getAttribute('data-uid'); });
         if (!d.assignees.length) throw new Error('Tick at least one responsible officer');
+        if (d.start_rule === 'after') {
+          if (!d.depends_on) throw new Error('Choose the previous task in "Depends on" – this task starts when that one is completed');
+          var dn = Number(d.dur_n); if (!(dn > 0)) throw new Error('Enter the time allowed for this task');
+          d.dur_h = d.dur_u === 'd' ? dn * 24 : dn; d.planned_start = ''; d.due_at = '';
+        } else d.dur_h = '';
+        delete d.dur_n; delete d.dur_u;
         return api('saveTask', d).then(function (r) {
           if (r.request) requestToast(r, isNew ? 'New task' : 'Change');
           else toast(isNew ? 'Task ' + r.task.code + ' created' : 'Task updated');
@@ -879,16 +940,19 @@
     var info = function (k, v) { return '<div><div class="k">' + k + '</div><div class="v">' + v + '</div></div>'; };
     var b = '<div class="row" style="margin-bottom:12px">' + statusBadge(t.status) + prBadge(t.priority) + (isOverdue(t) ? '<span class="b b-od">Overdue</span>' : '') +
       (t.revision ? '<span class="b b-role">Revision R' + t.revision + '</span>' : '') + '</div>';
+    if (isWaiting(t)) b += '<div class="note-box">⏳ <b>Starts after ' + esc(dep ? dep.code + ' ' + dep.title : 'the previous task') + '</b> is completed' + (dep ? ' (now ' + esc(dep.status) + (isOpen(dep) ? ', ' + dep.progress + '%' : '') + ')' : '') + '. Time allowed once it starts: <b>' + durHText(t.dur_h) + '</b>. The timer starts automatically and everyone responsible is alerted.</div>';
+    else if (isChained(t) && isOpen(t) && t.due_at) b += '<div class="note-box" style="background:var(--blue-soft);border-color:#c9daf6">⏱ Timer started ' + fmtDT(t.planned_start) + ' when ' + esc(dep ? dep.code : 'the previous task') + ' was completed · ' + durHText(t.dur_h) + ' allowed · ' + clockHtml(t) + '</div>';
+    else if (isOpen(t) && t.due_at) b += '<div class="row" style="margin:-4px 0 10px">' + clockHtml(t) + '</div>';
     if (pend.length) b += '<div class="note-box">⏳ ' + pend.length + ' change request' + (pend.length > 1 ? 's' : '') + ' waiting for approval by ' + esc(approverNames(pend[0].approver_role)) + '. <a href="#approvals">View</a></div>';
     b += '<div class="info-grid">' +
       info('Site / Project', esc(pname(t.project_id))) + info('Responsible', esc(anames(t))) + info('Category', esc(t.category)) +
       (sc ? info('Sub-contractor', '⚒ ' + esc(sc.name) + '<div class="small muted">supervised by ' + esc(uname(sc.supervisor)) + '</div>') : '') +
-      info('Sequence', '#' + t.seq) + info('Planned start', fmtDT(t.planned_start)) + info('Target', fmtDT(t.due_at) + (isOpen(t) && t.due_at ? '<div class="small muted">' + rel(t.due_at) + '</div>' : '')) +
+      info('Sequence', '#' + t.seq) + info(isChained(t) ? 'Timer started' : 'Planned start', isWaiting(t) ? '<span style="color:var(--amber)">after ' + esc(dep ? dep.code : 'previous task') + '</span>' : fmtDT(t.planned_start)) + info('Target', fmtDT(t.due_at) + (isOpen(t) && t.due_at ? '<div class="small muted">' + rel(t.due_at) + '</div>' : '')) +
       info('Assigned', fmtDT(t.assigned_at) + '<div class="small muted">by ' + esc(uname(t.created_by)) + '</div>') +
       info('Acknowledged', t.acknowledged_at ? fmtDT(t.acknowledged_at) + '<div class="small muted">response ' + dur(responseMs(t)) + '</div>' : '<span style="color:var(--amber)">Not yet</span>') +
       info('Started', fmtDT(t.started_at)) +
       info('Completed', t.completed_at ? fmtDT(t.completed_at) + '<div class="small" style="color:' + (onTime(t) ? 'var(--green)' : 'var(--red)') + '">' + (onTime(t) ? 'On time' : 'Late by ' + dur(ms(t.completed_at) - ms(t.due_at))) + '</div>' : '—') +
-      info('Resolution time', t.completed_at ? dur(resolutionMs(t)) : (isOpen(t) ? '<span class="muted">running ' + dur(now() - ms(t.assigned_at || t.created_at)) + '</span>' : '—')) +
+      info('Resolution time', t.completed_at ? dur(resolutionMs(t)) : (isOpen(t) ? (isWaiting(t) ? '<span class="muted">not started – waiting</span>' : '<span class="muted">running ' + dur(now() - clockStart(t)) + '</span>') : '—')) +
       info('Verified', t.verified_at ? fmtDT(t.verified_at) + '<div class="small muted">by ' + esc(uname(t.verified_by)) + '</div>' : '—') +
       info('Difficulty', starsHtml(Number(t.difficulty) || 3)) + info('Completed by', t.completed_by ? esc(uname(t.completed_by)) : '—') +
       info('Rating / efficiency', (Number(t.rating) ? starsHtml(t.rating) : '<span class="muted">not rated</span>') + (isDone(t) && efficiency(t) != null ? '<div class="small" style="color:' + (efficiency(t) >= 100 ? 'var(--green)' : 'var(--red)') + '">efficiency ' + efficiency(t) + '%</div>' : '')) + '</div>';
@@ -903,7 +967,7 @@
 
     b += confirmHtml(t);
     var A = [];
-    if (act && (t.status === 'Not Started' || t.status === 'On Hold')) A.push('<button type="button" class="btn primary" data-op="start">▶ ' + (t.status === 'On Hold' ? 'Resume' : 'Start work') + '</button>');
+    if (act && (t.status === 'Not Started' || t.status === 'On Hold') && (!isWaiting(t) || plan)) A.push('<button type="button" class="btn primary" data-op="start">▶ ' + (t.status === 'On Hold' ? 'Resume' : 'Start work') + '</button>');
     if (act && (t.status === 'In Progress' || t.status === 'Not Started')) A.push('<button type="button" class="btn" data-op="hold">❚❚ Hold</button>');
     if (act && isOpen(t)) A.push('<button type="button" class="btn green" data-op="complete">✔ Mark complete</button>');
     if (plan && t.status === 'Completed') A.push('<button type="button" class="btn green" data-op="verify">★ Verify &amp; close</button>');
@@ -972,6 +1036,8 @@
     return items.length ? '<ul class="timeline">' + items.map(function (i) { return '<li class="' + i.cls + '"><div class="t-h">' + fmtDT(i.at) + ' · ' + i.h + '</div>' + (i.b ? '<div class="t-b">' + esc(i.b) + '</div>' : '') + '</li>'; }).join('') + '</ul>' : '<div class="muted">No history.</div>';
   }
   function revVal(field, v) {
+    if (field === 'Start rule') return v === 'after' ? 'After the previous task is completed' : 'On the planned start date';
+    if (field === 'Time allowed (hours)') return v ? durHText(v) : '(blank)';
     if (!v) return '(blank)';
     if (/date|start/i.test(field)) return fmtDT(v);
     if (field === 'Responsible officer') return uname(v);
@@ -1068,7 +1134,7 @@
       var f = p.fields;
       body = '<table class="tbl compact"><tbody>' + fieldRow('Title', '<b>' + esc(f.title) + '</b>') + fieldRow('Site', esc(pname(f.project_id))) + fieldRow('Responsible', esc(anamesIds(f.assignees || f.assignee))) +
         fieldRow('Sub-contractor', esc(subname(f.subcontractor_id))) + fieldRow('Priority', esc(f.priority)) + fieldRow('Category', esc(f.category)) + fieldRow('Planned start', f.planned_start ? fmtDT(f.planned_start) : '') +
-        fieldRow('Target', f.due_at ? fmtDT(f.due_at) : '') + fieldRow('Depends on', f.depends_on ? esc(revVal('Depends on', f.depends_on)) : '') + fieldRow('Description', esc(f.description)) + '</tbody></table>';
+        fieldRow('Starts', f.start_rule === 'after' ? '⏱ after ' + esc(revVal('Depends on', f.depends_on)) + ' is completed · ' + durHText(f.dur_h) + ' allowed' : '') + fieldRow('Target', f.due_at ? fmtDT(f.due_at) : '') + fieldRow('Depends on', f.depends_on ? esc(revVal('Depends on', f.depends_on)) : '') + fieldRow('Description', esc(f.description)) + '</tbody></table>';
     } else if (q.type === 'task_edit' && p.changes) {
       body = '<table class="tbl compact"><thead><tr><th>Field</th><th>Current</th><th>Proposed</th></tr></thead><tbody>' + p.changes.map(function (c) {
         return '<tr><td>' + esc(c.label) + '</td><td class="muted">' + esc(revVal(c.label, c.old)) + '</td><td><b>' + esc(revVal(c.label, c.new)) + '</b></td></tr>';
@@ -2253,21 +2319,147 @@
     v.innerHTML = h;
   }
 
+  /* ================= live completion forecast ================= */
+  function plannedDurMs(t) {
+    if (isChained(t)) return (Number(t.dur_h) || 0) * 36e5;
+    var st = ms(t.planned_start || t.assigned_at || t.created_at), du = ms(t.due_at);
+    if (!isNaN(st) && !isNaN(du) && du > st) return du - st;
+    return (DEADLINE_DAYS[t.priority] || 10) * 864e5;
+  }
+  /** Projected start / finish of every task, following the "depends on" chains (all times in ms). */
+  function forecastAll() {
+    var n = now(), memo = {}, busyIds = {};
+    function fin(t) {
+      if (memo[t.id]) return memo[t.id];
+      if (busyIds[t.id]) return { start: n, end: n };   // safety against a loop
+      busyIds[t.id] = 1;
+      var r;
+      if (!isOpen(t)) {
+        var e0 = ms(t.completed_at || t.updated_at); r = { start: clockStart(t), end: isNaN(e0) ? n : e0, done: true };
+      } else {
+        var pred = t.depends_on ? task(t.depends_on) : null, pe = pred && pred.status !== 'Cancelled' ? fin(pred) : null, d0 = plannedDurMs(t);
+        var start, end;
+        if (isWaiting(t)) { start = Math.max(pe ? pe.end : n, n); end = start + d0; }
+        else {
+          start = isChained(t) ? ms(t.planned_start) : ms(t.planned_start || t.assigned_at || t.created_at);
+          if (isNaN(start)) start = n;
+          end = t.due_at ? ms(t.due_at) : start + d0;
+          if (pe && !pe.done && pe.end > start && t.status === 'Not Started') { end = pe.end + (end - start); start = pe.end; }
+        }
+        r = { start: start, end: Math.max(end, n), late: end < n, pred: pe ? pred.id : '' };
+      }
+      memo[t.id] = r; return r;
+    }
+    S.tasks.forEach(function (t) { if (t.status !== 'Cancelled') fin(t); });
+    return memo;
+  }
+  function viewEta(v) {
+    var n = now(), F = forecastAll(), sel = ui.eta || (ui.eta = { project: '' });
+    var all = S.tasks.filter(function (t) { return t.status !== 'Cancelled' && (!sel.project || t.project_id === sel.project); });
+    var open = all.filter(isOpen), done = all.filter(isDone);
+    var waiting = open.filter(isWaiting), running = open.filter(function (t) { return !isWaiting(t); }), late = open.filter(function (t) { return F[t.id] && F[t.id].late; });
+    var finish = open.reduce(function (m0, t) { return Math.max(m0, F[t.id].end); }, n);
+    var plannedFinish = open.reduce(function (m0, t) { return t.due_at ? Math.max(m0, ms(t.due_at)) : m0; }, 0);
+    var spent = done.reduce(function (s0, t) { var f0 = F[t.id]; return s0 + Math.max(0, f0.end - f0.start); }, 0);
+    var plannedDone = done.reduce(function (s0, t) { return s0 + plannedDurMs(t); }, 0);
+    var h = '<div class="page-head"><div><h2>⏱ Live Completion</h2><div class="sub">How much time we actually need to finish all open work – projected live from targets, the "starts after" chains and what is already late. Updates on its own.</div></div><div class="spacer"></div>' +
+      '<select id="etaP" style="width:auto">' + opts(S.projects.map(function (p) { return { v: p.id, l: p.name }; }), sel.project, 'All sites') + '</select></div>';
+    h += '<div class="eta-hero card"><div><div class="small muted">All open activity completes in</div><div class="eta-big">' + (open.length ? '<span data-eta="' + finish + '">' + clockFmt(finish - n) + '</span>' : '✔ Nothing open') + '</div>' +
+      (open.length ? '<div class="small">Projected finish <b>' + fmtDT(new Date(finish).toISOString()) + '</b>' + (plannedFinish ? ' · plan said ' + fmtDT(new Date(plannedFinish).toISOString()) + (finish > plannedFinish + 6e4 ? ' · <span style="color:var(--red)">slipping ' + dur(finish - plannedFinish) + '</span>' : ' · <span style="color:var(--green)">on plan</span>') : '') + '</div>' : '') + '</div>' +
+      '<div class="eta-kpis"><div><b>' + running.length + '</b><span>running</span></div><div><b>' + waiting.length + '</b><span>⏳ waiting for previous</span></div><div><b style="color:' + (late.length ? 'var(--red)' : 'inherit') + '">' + late.length + '</b><span>past target</span></div><div><b>' + done.length + '</b><span>completed</span></div>' +
+      '<div><b>' + dur(spent) + '</b><span>actual time on completed work</span></div><div><b>' + (plannedDone && spent >= 30 * 60000 ? Math.min(999, Math.round(plannedDone / spent * 100)) + '%' : '—') + '</b><span>speed vs plan</span></div></div></div>';
+    // per-site summary
+    var sites = S.projects.filter(function (p) { return (!sel.project || p.id === sel.project) && all.some(function (t) { return t.project_id === p.id; }); });
+    h += '<div class="card" style="margin-bottom:16px"><div class="card-head"><h3>By site</h3><span class="small muted">countdown to the last open task on each site</span></div><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Site</th><th>Progress</th><th class="num">Open</th><th class="num">Waiting</th><th class="num">Late</th><th>Time still needed</th><th>Projected finish</th><th>Critical chain</th></tr></thead><tbody>' +
+      sites.map(function (p) {
+        var ts = all.filter(function (t) { return t.project_id === p.id; }), op = ts.filter(isOpen), dn = ts.filter(isDone).length;
+        var fe = op.reduce(function (m0, t) { return F[t.id].end > m0.e ? { e: F[t.id].end, t: t } : m0; }, { e: n, t: null });
+        var chain = []; var c = fe.t; while (c && chain.length < 8) { chain.unshift(c); c = c.depends_on ? task(c.depends_on) : null; if (c && !isOpen(c)) c = null; }
+        var pc = ts.length ? Math.round(dn / ts.length * 100) : 0;
+        return '<tr><td><b>' + esc(p.name) + '</b></td><td style="min-width:120px"><div class="score"><div class="bar"><i style="width:' + pc + '%;background:var(--green)"></i></div><b>' + pc + '%</b></div></td>' +
+          '<td class="num">' + op.length + '</td><td class="num">' + op.filter(isWaiting).length + '</td><td class="num"' + (op.some(function (t) { return F[t.id].late; }) ? ' style="color:var(--red);font-weight:700"' : '') + '>' + op.filter(function (t) { return F[t.id].late; }).length + '</td>' +
+          '<td class="nowrap">' + (op.length ? '<b data-eta="' + fe.e + '">' + clockFmt(fe.e - n) + '</b>' : '<span class="b b-co">Done</span>') + '</td><td class="nowrap small">' + (op.length ? fmtDT(new Date(fe.e).toISOString()) : '—') + '</td>' +
+          '<td class="small">' + chain.map(function (x) { return '<a href="#" data-goto="' + esc(x.id) + '" class="code">' + esc(x.code) + '</a>'; }).join(' → ') + '</td></tr>';
+      }).join('') + (sites.length ? '' : '<tr><td colspan="8" class="empty">No tasks yet.</td></tr>') + '</tbody></table></div></div>';
+    // timeline of open work
+    var rows = open.slice().sort(function (x, y) { return F[x.id].start - F[y.id].start || F[x.id].end - F[y.id].end; }).slice(0, 80);
+    var span = Math.max(finish - n, 36e5);
+    h += '<div class="card"><div class="card-head"><h3>Open work timeline</h3><span class="small muted">now → projected finish · bars move as work finishes</span></div>' +
+      (rows.length ? rows.map(function (t) {
+        var f0 = F[t.id], l = Math.max(0, (Math.max(f0.start, n) - n) / span * 100), w = Math.max(1.5, (f0.end - Math.max(f0.start, n)) / span * 100);
+        if (l + w > 100) w = 100 - l;
+        var cls = f0.late ? 'late' : isWaiting(t) ? 'wait' : t.status === 'In Progress' ? 'run' : 'plan';
+        return '<div class="gt-row" data-task="' + esc(t.id) + '"><div class="gt-lab"><span class="code">' + esc(t.code) + '</span> ' + esc(t.title) + '<div class="small muted">' + esc(anames(t)) + ' · ' + esc(pname(t.project_id)) + '</div></div>' +
+          '<div class="gt-bar"><i class="' + cls + '" style="left:' + l.toFixed(2) + '%;width:' + w.toFixed(2) + '%"></i></div><div class="gt-clk">' + clockHtml(t) + '</div></div>';
+      }).join('') : '<div class="empty">No open work. 🎉</div>') +
+      '<div class="card-pad small muted row" style="gap:14px"><span><i class="key" style="background:var(--blue)"></i> running</span><span><i class="key" style="background:#98a2b3"></i> planned</span><span><i class="key" style="background:#e0a33a"></i> waiting for previous task</span><span><i class="key" style="background:var(--red)"></i> past target (finish unknown)</span></div></div>';
+    h += '<div class="card card-pad small muted" style="margin-top:16px"><b style="color:var(--ink)">How it is calculated</b><br>Each open task ends at its target. A task that "starts after" another begins when that one is projected to finish and then takes its allowed time. A task already past its target is counted as finishing now and shown in red. "Speed vs plan" = planned time ÷ actual time for completed work (over 100% = faster than planned).</div>';
+    v.innerHTML = h;
+    $('#etaP').onchange = function () { ui.eta.project = this.value; viewEta(v); };
+    $$('[data-goto]', v).forEach(function (x) { x.onclick = function (e) { e.preventDefault(); openTask(x.getAttribute('data-goto')); }; });
+    $$('.gt-row', v).forEach(function (r) { r.onclick = function () { openTask(r.getAttribute('data-task')); }; });
+    tickClocks();
+  }
+
   /* ================= boot & polling ================= */
   function typing() { return document.activeElement && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName); }
+  var staleView = false;
+  function safeRender() {   // never redraw under someone who is typing or has a form open; catch up as soon as they finish
+    if (!S) return;
+    if (!modals.length && !typing() && route() !== 'summary') { staleView = false; render(); } else { staleView = true; updateTitle(); }
+  }
+  function catchUp() { if (staleView) setTimeout(function () { if (staleView && !modals.length && !typing()) safeRender(); }, 250); }
+  document.addEventListener('focusout', catchUp);
   function quietRefresh() {
     if (!S || document.hidden) return Promise.resolve();
-    return api('state', {}, true).then(function () { if (!modals.length && !typing() && route() !== 'summary') render(); else updateTitle(); }).catch(function () { });
+    return api('state', {}, true).then(function () { lastSync = Date.now(); safeRender(); }).catch(function () { });
   }
   function nativeAlert(n) {
-    try { if (window.Notification && Notification.permission === 'granted') new Notification(n.title, { body: n.body || '', icon: 'logo.png', tag: n.id }); } catch (e) { }
+    if (!window.Notification || Notification.permission !== 'granted') return;
+    var o = { body: n.body || '', icon: 'logo.png', badge: 'favicon.png', tag: n.id, renotify: true, vibrate: [200, 100, 200], requireInteraction: !!n.urgent, data: { url: location.pathname + (n.task_id ? '#tasks' : '#notifications') } };
+    var plain = function () { try { new Notification(n.title, o); } catch (e) { } };
+    try { if (swReg && swReg.showNotification) swReg.showNotification(n.title, o).catch(plain); else plain(); } catch (e) { plain(); }
+  }
+  var audioCtx = null;
+  document.addEventListener('pointerdown', function () { try { if (!audioCtx && (window.AudioContext || window.webkitAudioContext)) audioCtx = new (window.AudioContext || window.webkitAudioContext)(); if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume(); } catch (e) { } }, { passive: true });
+  function bell() {   // short two-tone chime for new alerts while the app is open
+    try {
+      if (!audioCtx) return;
+      [880, 1320].forEach(function (f0, i) {
+        var o = audioCtx.createOscillator(), g = audioCtx.createGain(), t0 = audioCtx.currentTime + i * 0.18;
+        o.frequency.value = f0; o.type = 'sine'; g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(0.25, t0 + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.35);
+        o.connect(g); g.connect(audioCtx.destination); o.start(t0); o.stop(t0 + 0.4);
+      });
+      if (navigator.vibrate) navigator.vibrate([150, 80, 150]);
+    } catch (e) { }
+  }
+  var swReg = null;
+  if ('serviceWorker' in navigator && !DEMO && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').then(function (r) { swReg = r; }).catch(function () { });
+  else if ('serviceWorker' in navigator && DEMO) navigator.serviceWorker.register('sw.js').then(function (r) { swReg = r; }).catch(function () { });
+  function alertsSupported() { return !!window.Notification; }
+  function isIOS() { return /iPhone|iPad|iPod/.test(navigator.userAgent) && !window.MSStream; }
+  function askAlerts() {   // must run inside a tap / click (the browser shows its own Allow / Block question)
+    try { if (alertsSupported() && Notification.permission === 'default') return Notification.requestPermission().then(function (p) { if (p === 'granted') toast('🔔 Alerts are on for this device'); return p; }); } catch (e) { }
+    return Promise.resolve(alertsSupported() ? Notification.permission : 'unsupported');
+  }
+  function alertsBanner() {
+    if (!S || isVisitor() || lsGet('rip_alerts_hide') === '1') return '';
+    if (alertsSupported() && Notification.permission === 'default') return '<div class="demo-banner no-print alerts-ban">🔔 <b>Get a ping for every new task and approval on this device.</b> <button class="btn sm primary" data-alerts>Turn on alerts</button> <button class="btn sm" data-alerts-hide>Later</button></div>';
+    if (!alertsSupported() && isIOS() && !navigator.standalone) return '<div class="demo-banner no-print alerts-ban">🔔 <b>iPhone alerts:</b> tap Share → <b>Add to Home Screen</b>, open the app from there and turn on alerts. <button class="btn sm" data-alerts-hide>OK</button></div>';
+    return '';
   }
   window.addEventListener('hashchange', function () { if (S) { closeAllModals(); render(); } });
-  var checking = false;
-  function checkForChanges() {
-    if (!S || document.hidden || checking || busy) return;
+  var checking = false, lastSync = 0, lastHiddenCheck = 0;
+  function checkForChanges(force) {
+    if (!S || checking) return;
+    if (busy && !force) return;
+    if (document.hidden && !force) {   // in the background: check about once a minute so alerts still arrive
+      if (Date.now() - lastHiddenCheck < 55000) return;
+      lastHiddenCheck = Date.now();
+    }
     checking = true;
     api('counts', {}, true).then(function (r) {
+      lastSync = Date.now(); var ago = $('#liveAgo'); if (ago) ago.setAttribute('data-ago', lastSync);
       var c = r.counts, known = { visitors: canPlan() ? pendingVisitors().length : 0, requests: canPlan() ? pendingFor().length : 0, notes: unreadCount() };
       var changed = (c.rev && c.rev !== S.rev) || c.visitors !== known.visitors || c.requests !== known.requests || c.notes !== known.notes;
       if (!changed) return;
@@ -2275,15 +2467,16 @@
       return api('state', {}, true).then(function () {
         var fresh = (S.notifications || []).filter(function (n) { return !n.read && !seen[n.id]; });
         fresh.slice(0, 3).forEach(nativeAlert);
-        if (fresh.length) toast('🔔 ' + fresh[0].title + (fresh.length > 1 ? '  (+' + (fresh.length - 1) + ' more)' : ''));
-        else if (c.visitors > known.visitors) toast('🔔 A visitor is waiting for your approval');
-        if (!modals.length && !typing() && route() !== 'summary') render(); else updateTitle();
+        if (fresh.length) { bell(); toast('🔔 ' + fresh[0].title + (fresh.length > 1 ? '  (+' + (fresh.length - 1) + ' more)' : '')); }
+        else if (c.visitors > known.visitors) { bell(); toast('🔔 A visitor is waiting for your approval'); }
+        safeRender();
       });
     }).catch(function () { }).then(function () { checking = false; });
   }
-  setInterval(checkForChanges, 20000);
-  document.addEventListener('visibilitychange', function () { if (!document.hidden) checkForChanges(); });
-  window.addEventListener('online', function () { checkForChanges(); });
+  setInterval(checkForChanges, 12000);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) { checkForChanges(true); catchUp(); } });
+  window.addEventListener('focus', function () { checkForChanges(true); });
+  window.addEventListener('online', function () { checkForChanges(true); });
 
   if (DEMO) demoSeed();
   if (!token) renderLogin();

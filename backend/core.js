@@ -22,7 +22,7 @@ var Core = (function () {
     projects: ['id', 'name', 'location', 'active', 'created_at'],
     tasks: ['id', 'code', 'project_id', 'title', 'description', 'category', 'priority', 'assignee', 'assignees', 'subcontractor_id', 'seq',
       'depends_on', 'planned_start', 'due_at', 'status', 'progress', 'created_by', 'created_at', 'assigned_at',
-      'acknowledged_at', 'started_at', 'completed_at', 'verified_at', 'verified_by', 'resolution', 'revision', 'completed_by', 'responses', 'difficulty', 'rating', 'reopens', 'updated_at'],
+      'acknowledged_at', 'started_at', 'completed_at', 'verified_at', 'verified_by', 'resolution', 'revision', 'completed_by', 'responses', 'difficulty', 'rating', 'reopens', 'updated_at', 'start_rule', 'dur_h'],
     updates: ['id', 'task_id', 'user_id', 'at', 'kind', 'from_status', 'to_status', 'progress', 'note'],
     revisions: ['id', 'task_id', 'project_id', 'user_id', 'at', 'field', 'old_value', 'new_value', 'reason', 'rev_no', 'approved_by'],
     reports: ['id', 'user_id', 'date', 'project_id', 'work_done', 'manpower', 'materials', 'issues', 'next_plan',
@@ -458,7 +458,7 @@ var Core = (function () {
       case 'counts': return { ok: true, counts: counts(db, me, now) };
       case 'changePassword': changePassword(db, me, data, env); break;
       case 'saveTask': result = saveTask(db, me, data, env, now); break;
-      case 'deleteTask': deleteTask(db, me, data); break;
+      case 'deleteTask': deleteTask(db, me, data, env, now); break;
       case 'taskAction': taskAction(db, me, data, env, now); break;
       case 'respondTask': respondTask(db, me, data, env, now); break;
       case 'readNotifications': readNotifications(db, me, data); break;
@@ -659,8 +659,45 @@ var Core = (function () {
     return false;
   }
 
+  /* ---------- "start after the previous task is completed" ---------- */
+  var DONE_ST = ['Completed', 'Verified'];
+  function laterIso(x, y) { return !x ? y : !y ? x : (x > y ? x : y); }
+  /** Fills planned start / target for a chained task: the clock starts only when the previous task is completed. */
+  function withClock(db, f, now, task) {
+    if (f.start_rule !== 'after') return f;
+    var pred = f.depends_on ? db.find('tasks', f.depends_on) : null;
+    if (task && OPEN.indexOf(task.status) < 0) { f.planned_start = s(task.planned_start); f.due_at = s(task.due_at); return f; }
+    if (pred && (DONE_ST.indexOf(pred.status) >= 0 || pred.status === 'Cancelled')) {
+      var st = laterIso(s(pred.completed_at) || s(pred.updated_at) || now, task ? s(task.created_at) : now);
+      f.planned_start = st; f.due_at = addMs(st, num(f.dur_h) * 36e5);
+    } else { f.planned_start = ''; f.due_at = ''; }
+    return f;
+  }
+  function durText(h) { h = num(h); return h >= 24 && h % 24 === 0 ? (h / 24) + ' day' + (h === 24 ? '' : 's') : h + ' hour' + (h === 1 ? '' : 's'); }
+  /** The previous task finished (or was cancelled / deleted): start the clock of every task waiting for it. */
+  function startDependents(db, env, now, actor, pred, why) {
+    db.all('tasks').forEach(function (t) {
+      if (t.depends_on !== pred.id || s(t.start_rule) !== 'after' || OPEN.indexOf(t.status) < 0 || s(t.planned_start)) return;
+      t.planned_start = laterIso(now, s(t.created_at)); t.due_at = addMs(t.planned_start, num(t.dur_h) * 36e5); t.updated_at = now;
+      db.touch('tasks');
+      logUpdate(db, env, now, actor, t, 'clock', '', '', '⏱ Clock started: ' + pred.code + ' ' + why + '. Time allowed ' + durText(t.dur_h) + ', target ' + fmtIST(t.due_at) + '.');
+      notifyIds(db, env, now, assigneeIds(t), '', 'started', t, '▶ Start now: ' + t.code + ' ' + t.title,
+        pred.code + ' ' + pred.title + ' is ' + why + '. Your clock has started: ' + durText(t.dur_h) + ' allowed, target ' + fmtIST(t.due_at) + '.', t.priority === 'Emergency');
+    });
+  }
+  /** The previous task was reopened: tasks that have not started yet go back to waiting. */
+  function pauseDependents(db, env, now, actor, pred) {
+    db.all('tasks').forEach(function (t) {
+      if (t.depends_on !== pred.id || s(t.start_rule) !== 'after' || t.status !== 'Not Started' || !s(t.planned_start)) return;
+      t.planned_start = ''; t.due_at = ''; t.updated_at = now; db.touch('tasks');
+      logUpdate(db, env, now, actor, t, 'clock', '', '', '⏸ Clock reset: ' + pred.code + ' was reopened. This task waits until it is completed again.');
+      notifyIds(db, env, now, assigneeIds(t), '', 'changed', t, '⏸ On hold again: ' + t.code + ' ' + t.title, pred.code + ' was reopened - wait until it is completed.', false);
+    });
+  }
+
   var TRACKED = { title: 'Title', project_id: 'Site', assignees: 'Responsible officers', subcontractor_id: 'Sub-contractor',
-    priority: 'Priority', planned_start: 'Planned start', due_at: 'Target date', depends_on: 'Depends on', category: 'Category' };
+    priority: 'Priority', planned_start: 'Planned start', due_at: 'Target date', depends_on: 'Depends on', category: 'Category',
+    start_rule: 'Start rule', dur_h: 'Time allowed (hours)' };
   var NEED_REASON = ['assignees', 'planned_start', 'due_at', 'priority'];
   var RESET_RESPONSES = ['assignees', 'planned_start', 'due_at', 'priority'];
 
@@ -671,13 +708,15 @@ var Core = (function () {
       title: s(d.title), description: s(d.description), project_id: s(d.project_id), category: s(d.category) || 'Other',
       priority: s(d.priority) || 'Normal', assignee: ids[0] || '', assignees: ids.join(','), subcontractor_id: s(d.subcontractor_id),
       depends_on: s(d.depends_on), planned_start: s(d.planned_start), due_at: s(d.due_at),
-      difficulty: Math.max(1, Math.min(5, Math.round(num(d.difficulty)) || 3))
+      difficulty: Math.max(1, Math.min(5, Math.round(num(d.difficulty)) || 3)),
+      start_rule: s(d.start_rule) === 'after' ? 'after' : '', dur_h: s(d.start_rule) === 'after' && num(d.dur_h) > 0 ? String(Math.round(num(d.dur_h) * 4) / 4) : ''
     };
   }
   function taskAsFields(t) {
     return { title: t.title, description: t.description, project_id: t.project_id, category: t.category, priority: t.priority,
       assignee: assigneeIds(t)[0] || '', assignees: assigneeIds(t).join(','), subcontractor_id: t.subcontractor_id,
-      depends_on: t.depends_on, planned_start: t.planned_start, due_at: t.due_at, difficulty: num(t.difficulty) || 3 };
+      depends_on: t.depends_on, planned_start: t.planned_start, due_at: t.due_at, difficulty: num(t.difficulty) || 3,
+      start_rule: s(t.start_rule), dur_h: s(t.dur_h) };
   }
   function validateTask(db, f, taskId) {
     if (!f.title) fail('Task title is required');
@@ -691,6 +730,10 @@ var Core = (function () {
     });
     if (f.depends_on && !db.find('tasks', f.depends_on)) fail('Dependency task not found');
     if (taskId && (f.depends_on === taskId || (f.depends_on && dependsCycle(db, taskId, f.depends_on)))) fail('That dependency would create a loop in the sequence');
+    if (f.start_rule === 'after') {
+      if (!f.depends_on) fail('Choose the previous task (Depends on) - this task starts when that one is completed');
+      if (!(num(f.dur_h) > 0) || num(f.dur_h) > 24 * 366) fail('Enter the time allowed for this task (hours or days)');
+    }
     if (f.subcontractor_id) {
       var sc = db.find('subcontractors', f.subcontractor_id);
       if (!sc || sc.status !== 'approved' || !bool(sc.active)) fail('Sub-contractor must be approved and active first');
@@ -716,6 +759,7 @@ var Core = (function () {
       if (t.project_id === f.project_id && num(t.seq) > maxSeq) maxSeq = num(t.seq);
     });
     var ids = listIds(f.assignees);
+    f = withClock(db, f, now, null);
     var t = {
       id: env.uid(), code: 'T-' + pad(maxCode + 1, 4), seq: maxSeq + 1, status: 'Not Started', progress: 0,
       created_by: actor.id, created_at: now, assigned_at: now, acknowledged_at: '',
@@ -730,12 +774,15 @@ var Core = (function () {
     var emg = f.priority === 'Emergency';
     notifyIds(db, env, now, ids, actor.id, 'assigned', t, (emg ? '🚨 EMERGENCY: ' : 'New task: ') + t.code + ' ' + t.title,
       taskSummaryBody(db, t, 'Assigned by ' + actor.name + (ids.length > 1 ? ' (with ' + namesOf(db, ids.filter(function (i) { return i !== actor.id; })) + ')' : '')) + '. Please open the app and Confirm, Request a change or Decline.', emg);
+    if (!emg) notifyIds(db, env, now, leaderIds(db, true).filter(function (i) { var lu = db.find('users', i); return ids.indexOf(i) < 0 && lu && canSeeTask(db, lu, t); }), actor.id, 'newtask', t,
+      '🆕 New task: ' + t.code + ' ' + t.title, taskSummaryBody(db, t, 'Responsible: ' + namesOf(db, ids) + ' · created by ' + actor.name + (t.start_rule === 'after' ? ' · starts when the previous task is completed' : '')), false);
     if (emg) notifyIds(db, env, now, leaderIds(db, true).filter(function (i) { return ids.indexOf(i) < 0; }), actor.id, 'emergency', t,
       '🚨 Emergency raised: ' + t.code + ' ' + t.title, taskSummaryBody(db, t, 'Responsible: ' + namesOf(db, ids)), true);
     return t;
   }
 
   function applyEditTask(db, actor, task, f, reason, env, now, approver) {
+    f = withClock(db, f, now, task);
     var changes = diffTask(task, f);
     var needs = needsReason(task, changes);
     var tracked = changes.filter(function (k) { return TRACKED[k]; });
@@ -778,6 +825,7 @@ var Core = (function () {
       }
     }
     validateTask(db, f, d.id ? s(d.id) : '');
+    f = withClock(db, f, now, d.id ? db.find('tasks', s(d.id)) : null);
     var mine = listIds(f.assignees).indexOf(me.id) >= 0;
     if (!d.id) {
       if (canPlan(me)) return { task: applyNewTask(db, me, f, env, now, null) };
@@ -839,11 +887,13 @@ var Core = (function () {
     db.touch('tasks');
   }
 
-  function deleteTask(db, me, d) {
+  function deleteTask(db, me, d, env, now) {
     if (!isTop(me)) fail('Only the Owner can delete tasks');
     var id = s(d.id);
     if (!db.find('tasks', id)) fail('Task not found');
-    db.all('tasks').forEach(function (t) { if (t.depends_on === id) t.depends_on = ''; });
+    var gone = db.find('tasks', id);
+    if (gone) startDependents(db, env, now, me, gone, 'deleted');
+    db.all('tasks').forEach(function (t) { if (t.depends_on === id) { t.depends_on = ''; t.start_rule = ''; } });
     db.remove('tasks', function (t) { return t.id === id; });
     db.remove('updates', function (u) { return u.task_id === id; });
     db.remove('revisions', function (r) { return r.task_id === id; });
@@ -863,6 +913,9 @@ var Core = (function () {
         task.acknowledged_at = now; break;
       case 'start':
         need(from === 'Not Started' || from === 'On Hold', 'Task cannot be started from "' + from + '"');
+        if (s(task.start_rule) === 'after' && !s(task.planned_start) && !canPlan(me)) {
+          var pw = db.find('tasks', task.depends_on); fail('Wait for ' + (pw ? pw.code + ' ' + pw.title : 'the previous task') + ' to be completed - this task starts after it');
+        }
         to = 'In Progress'; if (!task.started_at) task.started_at = now; if (mineT) confirmSelf(task, me, now); else if (!task.acknowledged_at) task.acknowledged_at = now; break;
       case 'hold':
         need(from === 'In Progress' || from === 'Not Started', 'Only active tasks can be put on hold');
@@ -890,6 +943,9 @@ var Core = (function () {
     db.touch('tasks');
     logUpdate(db, env, now, me, task, op, from, to, note);
     var base = task.code + ' ' + task.title, ids = assigneeIds(task);
+    if (op === 'complete') startDependents(db, env, now, me, task, 'completed');
+    if (op === 'cancel') startDependents(db, env, now, me, task, 'cancelled');
+    if (op === 'reopen') pauseDependents(db, env, now, me, task);
     if (op === 'complete') notifyIds(db, env, now, [task.created_by].concat(leaderIds(db, true)).concat(ids), me.id, 'completed', task, 'Completed: ' + base, 'Marked complete by ' + me.name + '. ' + note, false);
     else if (op === 'verify') notifyIds(db, env, now, ids, me.id, 'verified', task, 'Verified & closed: ' + base, 'Verified by ' + me.name + '.', false);
     else if (op === 'reopen' || op === 'cancel') notifyIds(db, env, now, ids, me.id, 'changed', task, (op === 'reopen' ? 'Reopened: ' : 'Cancelled: ') + base, note, false);
@@ -1227,7 +1283,7 @@ var Core = (function () {
     var backlog = open.length ? 1 - odN / open.length : (T.length ? 1 : null);
     var ta = T.filter(function (t) { return inR(t.assigned_at); }), okR = 0, denR = 0;
     ta.forEach(function (t) {
-      var rr = respMap(t)[uid], at = rr && rr.at ? Date.parse(rr.at) : (assigneeIds(t).length === 1 && t.acknowledged_at ? Date.parse(t.acknowledged_at) : NaN), a0 = Date.parse(t.assigned_at);
+      var rr = respMap(t)[uid], at = rr && rr.at ? Date.parse(rr.at) : (assigneeIds(t).length === 1 && t.acknowledged_at ? Date.parse(t.acknowledged_at) : NaN), a0 = Math.max(Date.parse(t.assigned_at), s(t.start_rule) === 'after' && s(t.planned_start) ? Date.parse(t.planned_start) : 0);
       var good = !isNaN(at) && at - a0 <= 4 * 3600e3;
       if (good) { okR++; denR++; } else if (nowMs - a0 > 4 * 3600e3) denR++;
     });
@@ -1265,7 +1321,7 @@ var Core = (function () {
   /** Jobs for notifications not yet e-mailed: one e-mail per person per run. */
   function prepareEmails(store, env) {
     var db = makeDb(store), now = nowIso(env), url = appUrlOf(db), by = {}, jobs = [], cutoff = addMs(now, -2 * 864e5);
-    db.all('notifications').forEach(function (x) { if (!x.emailed) { if (x.at < cutoff) { x.emailed = 'skipped'; db.touch('notifications'); } else (by[x.user_id] = by[x.user_id] || []).push(x); } });
+    db.all('notifications').forEach(function (x) { if (!x.emailed) { if (x.at < cutoff || x.kind === 'newtask') { x.emailed = 'skipped'; db.touch('notifications'); } else (by[x.user_id] = by[x.user_id] || []).push(x); } });
     Object.keys(by).forEach(function (uid) {
       var u = db.find('users', uid), list = by[uid].sort(function (a, b) { return a.at < b.at ? -1 : 1; });
       var to = u ? emailsOf(u) : [];
