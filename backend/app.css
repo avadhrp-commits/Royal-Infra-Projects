@@ -469,3 +469,35 @@ details.tr-card summary { cursor: pointer; font-weight: 700; color: var(--navy);
   .topbar .brand-logo { width: auto; height: 42px; }
   .topbar .brand-sub { display: none; }
 }
+
+/* ---------- v8: scrollable sidebar + profile button ---------- */
+.side { overflow: hidden; padding-bottom: 8px; }
+.side .nav { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; margin: 0 -6px; padding: 0 6px 12px; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.25) transparent; }
+.side .nav::-webkit-scrollbar { width: 6px; } .side .nav::-webkit-scrollbar-thumb { background: rgba(255,255,255,.22); border-radius: 3px; }
+.pf-btn { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.12); border-radius: 10px; padding: 8px 10px; margin: 0 0 12px; color: #fff; cursor: pointer; font: inherit; flex: none; }
+.pf-btn:hover, .pf-btn:focus-visible { background: rgba(255,255,255,.12); outline: none; border-color: var(--gold); }
+.pf-btn .avatar { flex: none; border-color: rgba(255,255,255,.3); }
+.pf-txt { min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
+.pf-txt b { font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pf-txt small { color: #9fb0cc; font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pf-chev { margin-left: auto; color: #9fb0cc; font-size: 12px; }
+.tb-row { flex-wrap: nowrap; gap: 10px; }
+.pf-compact { width: auto; margin: 0; padding: 5px 8px 5px 5px; gap: 6px; border-radius: 22px; }
+.pf-head { display: flex; gap: 12px; align-items: center; margin-bottom: 12px; }
+.pf-head .avatar { width: 52px; height: 52px; }
+.pf-name { font-size: 17px; font-weight: 700; }
+.pf-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(70px, 1fr)); gap: 8px; margin-bottom: 10px; }
+.pf-stats > div { background: var(--bg, #f5f7fa); border: 1px solid var(--line); border-radius: 8px; padding: 8px; text-align: center; }
+.pf-stats b { display: block; font-size: 18px; } .pf-stats span { font-size: 11.5px; color: var(--muted); }
+.more-list a { display: flex; align-items: center; gap: 12px; padding: 11px 6px; border-bottom: 1px solid var(--line); color: var(--ink); text-decoration: none; font-weight: 600; }
+.more-list a:hover { background: #f5f7fa; }
+.more-list a.on { color: var(--navy); background: var(--gold-soft); }
+.more-list .ic { width: 24px; text-align: center; font-size: 18px; } .more-list .count { margin-left: auto; color: #fff; padding: 1px 8px; border-radius: 10px; font-size: 12px; }
+@media (max-height: 640px) and (min-width: 901px) {
+  .side .brand-sub { display: none; } .side .brand { padding-bottom: 10px; } .brand-app .brand-logo { width: 120px; }
+  .side .nav a { padding: 7px 10px; }
+}
+@media (max-width: 900px) {
+  .topbar .brand-logo { height: 38px; }
+  .pf-compact .pf-txt b { max-width: 90px; }
+}

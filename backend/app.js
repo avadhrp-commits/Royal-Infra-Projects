@@ -82,7 +82,9 @@
   function role() { return S ? S.me.role : ''; }
   function isTop() { return role() === 'owner'; }
   function canPlan() { return role() === 'owner' || role() === 'manager'; }
-  function isVisitor() { return role() === 'visitor'; }
+  function isVisitor() { return role() === 'visitor' || role() === 'monitor'; }   // read-only logins (no changes allowed)
+  function isMonitor() { return role() === 'monitor'; }                            // Special Visitor & Monitor: sees the whole team, read-only
+  function seeTeam() { return canPlan() || isMonitor(); }
   function isPlanner() { return role() === 'planner'; }
   function isExecutor() { return role() === 'executor'; }
   function user(id) { for (var i = 0; i < S.users.length; i++) if (S.users[i].id === id) return S.users[i]; return null; }
@@ -110,7 +112,7 @@
   function isOpen(t) { return CORE.OPEN.indexOf(t.status) >= 0; }
   function isDone(t) { return t.status === 'Completed' || t.status === 'Verified'; }
   function isOverdue(t) { return isOpen(t) && t.due_at && ms(t.due_at) < now(); }
-  function staff() { return S.users.filter(function (u) { return u.active && u.role !== 'visitor' && !u.hidden; }); }
+  function staff() { return S.users.filter(function (u) { return u.active && u.role !== 'visitor' && u.role !== 'monitor' && !u.hidden; }); }
   function activeProjects() { return S.projects.filter(function (p) { return p.active; }); }
   function approvedSubs() { return S.subcontractors.filter(function (x) { return x.status === 'approved' && x.active; }); }
   function supervisorOf(t) { var x = t.subcontractor_id ? sub(t.subcontractor_id) : null; return x ? x.supervisor : ''; }
@@ -160,7 +162,7 @@
     try { Object.keys(localStorage).filter(function (k) { return k.indexOf('rip_demo_img_') === 0; }).forEach(function (k) { localStorage.removeItem(k); }); } catch (e) { }
   }
   function demoSeed() {
-    if (lsGet('rip_demo_version') === '5') return;
+    if (lsGet('rip_demo_version') === '6') return;
     demoReset();
     var env = demoEnv();
     Core.setup(env.store, [
@@ -168,7 +170,8 @@
       { id: 'hp', name: 'Harshal D Patel', role: 'manager', title: 'Planner & Execution - Responsible', phone: '+919999900002', email: 'hp@example.com', password: 'demo' },
       { id: 'ss', name: 'Sahil Sudani', role: 'planner', title: 'Planner (changes need approval)', phone: '+919999900003', email: 'ss@example.com', password: 'demo' },
       { id: 'mp', name: 'Mahendra Parmar (Montu)', role: 'executor', title: 'Ground-level Execution', phone: '+919999900004', email: 'mp@example.com', password: 'demo' },
-      { id: 'visitor', name: 'Visitor', role: 'visitor', title: 'Review / Monitoring (view only)', password: 'demo' }
+      { id: 'visitor', name: 'Visitor', role: 'visitor', title: 'Review / Monitoring (view only)', password: 'demo' },
+      { id: 'kecl', name: 'Tracker', role: 'monitor', title: 'Special Visitor & Monitor (read-only)', password: 'demo' }
     ], env, { wa_group: 'https://chat.whatsapp.com/DEMOGROUP' });
     var demoUsers = env.store.load('users'); demoUsers.forEach(function (u) { u.must_change = ''; }); env.store.save('users', demoUsers);
     var call = function (a, d, tk) { return Core.handle({ action: a, data: d, token: tk }, env); };
@@ -208,7 +211,7 @@
     mk({ title: 'HT line stringing – span 4 to 9', project_id: pid, category: 'Electrical', priority: 'High', assignees: ['hp', 'ss'], due_at: iso(60 * H1), description: 'Joint work of Harshal and Sahil.' });
     mk({ title: 'Earthing pit & tape laying', project_id: pid, category: 'Electrical', priority: 'Normal', assignees: ['ss', 'mp'], due_at: iso(100 * H1) });
     lsSet('rip_demo_sessions', '[]');
-    lsSet('rip_demo_version', '5');
+    lsSet('rip_demo_version', '6');
   }
   var READ_ONLY = ['state', 'counts', 'history', 'getImages', 'summary', 'siteHistory', 'exportTasks', 'ping'];
   function netCall(action, data, retries) {
@@ -224,7 +227,7 @@
   }
   var CACHE_KEY = 'rip_cache';
   function saveCache() {
-    if (DEMO || !S || !token || isVisitor()) return;
+    if (DEMO || !S || !token || role() === 'visitor') return;
     try { var str = JSON.stringify({ t: token.slice(0, 16), at: Date.now(), s: S }); if (str.length < 3e6) localStorage.setItem(CACHE_KEY, str); } catch (e) { }
   }
   function loadCache() {
@@ -384,19 +387,19 @@
     { id: 'tasks', label: 'Tasks', ic: '☰', who: 'all' },
     { id: 'emergency', label: 'Emergency', ic: '⚠', who: 'all' },
     { id: 'sequence', label: 'Sequence Plan', ic: '⇅', who: 'all' },
-    { id: 'readings', label: 'Readings', ic: '⌖', who: 'staff' },
-    { id: 'subs', label: 'Sub-contractors', ic: '⚒', who: 'staff' },
+    { id: 'readings', label: 'Readings', ic: '⌖', who: 'team' },
+    { id: 'subs', label: 'Sub-contractors', ic: '⚒', who: 'team' },
     { id: 'approvals', label: 'Approvals', ic: '✓', who: 'staff' },
-    { id: 'reports', label: 'Daily Reports', ic: '✎', who: 'staff' },
-    { id: 'attendance', label: 'Attendance', ic: '✓', who: 'staff' },
-    { id: 'training', label: 'Training', ic: '🎓', who: 'staff' },
+    { id: 'reports', label: 'Daily Reports', ic: '✎', who: 'team' },
+    { id: 'attendance', label: 'Attendance', ic: '✓', who: 'team' },
+    { id: 'training', label: 'Training', ic: '🎓', who: 'team' },
     { id: 'broadcast', label: 'WhatsApp', ic: '✆', who: 'plan' },
-    { id: 'performance', label: 'Performance', ic: '◔', who: 'staff' },
+    { id: 'performance', label: 'Performance', ic: '◔', who: 'team' },
     { id: 'summary', label: 'Print Summary', ic: '⎙', who: 'owner' },
     { id: 'access', label: 'Visitor Access', ic: '⚿', who: 'owner' },
     { id: 'admin', label: 'Admin', ic: '⚙', who: 'owner' }
   ];
-  function navAllowed(n) { return n.who === 'all' || (n.who === 'staff' && !isVisitor()) || (n.who === 'plan' && canPlan()) || (n.who === 'owner' && isTop()); }
+  function navAllowed(n) { return n.who === 'all' || (n.who === 'staff' && !isVisitor()) || (n.who === 'team' && (!isVisitor() || isMonitor())) || (n.who === 'plan' && canPlan()) || (n.who === 'owner' && isTop()); }
   function route() {
     var h = (location.hash || '#dashboard').slice(1).split('?')[0];
     var n = NAV.filter(function (x) { return x.id === h; })[0];
@@ -412,9 +415,9 @@
     return '';
   }
   function bottomNav(cur) {
-    var ids = isVisitor() ? ['dashboard', 'tasks', 'emergency', 'sequence'] : ['dashboard', 'mywork', 'tasks', 'notifications'];
+    var ids = isMonitor() ? ['dashboard', 'tasks', 'emergency', 'performance'] : isVisitor() ? ['dashboard', 'tasks', 'emergency', 'sequence'] : ['dashboard', 'mywork', 'tasks', 'notifications'];
     var items = ids.map(function (id) { return NAV.filter(function (n) { return n.id === id && navAllowed(n); })[0]; }).filter(Boolean);
-    var label = { dashboard: 'Home', mywork: 'My Work', tasks: 'Tasks', notifications: 'Alerts', emergency: 'Emergency', sequence: 'Sequence' };
+    var label = { dashboard: 'Home', mywork: 'My Work', tasks: 'Tasks', notifications: 'Alerts', emergency: 'Emergency', sequence: 'Sequence', performance: 'Ranking' };
     var other = NAV.filter(function (n) { return navAllowed(n) && ids.indexOf(n.id) < 0; });
     var otherCount = other.reduce(function (s0, n) { return s0 + (Number(navCount(n.id)) || 0); }, 0);
     return '<nav class="bnav" aria-label="Main">' + items.map(function (n) {
@@ -430,6 +433,34 @@
         var c = navCount(n.id);
         return '<a href="#' + n.id + '" class="' + (n.id === cur ? 'on' : '') + '"><span class="ic">' + n.ic + '</span>' + n.label + (c ? '<span class="count red">' + c + '</span>' : '') + '</a>';
       }).join('') + '</div><div class="row" style="margin-top:14px">' + (isVisitor() ? '' : '<button type="button" class="btn" data-mpw>Change password</button>') + '<button type="button" class="btn ghost-danger" data-mlo>Log out</button></div>',
+      onOpen: function (m) {
+        $$('.more-list a', m.el).forEach(function (l) { l.onclick = function () { m.close(); }; });
+        if ($('[data-mpw]', m.el)) $('[data-mpw]', m.el).onclick = function () { m.close(); changePassword(false); };
+        $('[data-mlo]', m.el).onclick = function () { m.close(); logout(); };
+      }
+    });
+  }
+  function profileBtn(compact) {
+    var u = me(), first = esc(u.name.split(' ')[0]);
+    return '<button type="button" class="pf-btn' + (compact ? ' pf-compact' : '') + '" data-profile aria-label="My profile – ' + esc(u.name) + '"><img class="avatar' + (compact ? ' sm' : '') + '" src="emblem.png" alt="">' +
+      '<span class="pf-txt"><b>' + (compact ? first : esc(u.name)) + '</b>' + (compact ? '' : '<small>' + esc(u.title || roleName(role())) + '</small>') + '</span><span class="pf-chev" aria-hidden="true">▾</span></button>';
+  }
+  function profileSheet(cur) {
+    var u = me(), ids = ['mywork', 'notifications', 'performance', 'attendance', 'reports', 'readings', 'training'];
+    var items = ids.map(function (id) { return NAV.filter(function (n) { return n.id === id && navAllowed(n); })[0]; }).filter(Boolean);
+    var mine = S.tasks.filter(function (t) { return isOpen(t) && isMineT(t, u.id); });
+    var sb = S.scoreboard, my = sb && sb.cur ? sb.cur.rows.filter(function (r) { return r.user_id === u.id; })[0] : null;
+    var stats = isVisitor() ? '' : '<div class="pf-stats"><div><b>' + mine.length + '</b><span>Open tasks</span></div><div><b' + (mine.filter(isOverdue).length ? ' style="color:var(--red)"' : '') + '>' + mine.filter(isOverdue).length + '</b><span>Overdue</span></div>' +
+      '<div><b>' + S.tasks.filter(needConfirm).length + '</b><span>To confirm</span></div>' + (my && my.score != null ? '<div><b>' + my.score + '</b><span>Score /100</span></div>' : '') + '</div>';
+    openModal({
+      title: 'My profile', foot: false, noFocus: true,
+      body: '<div class="pf-head"><img class="avatar" src="emblem.png" alt=""><div><div class="pf-name">' + esc(u.name) + '</div><div class="small muted">' + esc(u.title || roleName(role())) + '</div>' +
+        '<div class="small muted">' + (isVisitor() ? (isMonitor() ? 'Read-only access – no changes allowed' : 'View-only visitor') : 'Login: ' + esc(u.email || u.id)) + '</div></div></div>' + stats +
+        (items.length ? '<div class="more-list">' + items.map(function (n) {
+          var c = navCount(n.id);
+          return '<a href="#' + n.id + '" class="' + (n.id === cur ? 'on' : '') + '"><span class="ic">' + n.ic + '</span>' + n.label + (c ? '<span class="count red">' + c + '</span>' : '') + '</a>';
+        }).join('') + '</div>' : '') +
+        '<div class="row" style="margin-top:14px">' + (isVisitor() ? '' : '<button type="button" class="btn" data-mpw>🔒 Change password</button>') + '<button type="button" class="btn ghost-danger" data-mlo>Log out</button></div>',
       onOpen: function (m) {
         $$('.more-list a', m.el).forEach(function (l) { l.onclick = function () { m.close(); }; });
         if ($('[data-mpw]', m.el)) $('[data-mpw]', m.el).onclick = function () { m.close(); changePassword(false); };
@@ -464,18 +495,16 @@
     var vis = isVisitor();
     $app.innerHTML =
       '<div class="shell">' +
-      '<aside class="side">' + brand + navHtml(cur) +
-      '<div class="side-foot"><div class="row" style="flex-wrap:nowrap;gap:10px"><img class="avatar" src="emblem.png" alt=""><div style="min-width:0"><div class="who">' + esc(me().name) + '</div><div class="muted small" style="color:#9fb0cc">' + esc(me().title || roleName(role())) + '</div></div></div>' +
-      '<div class="links">' + (vis ? '' : '<button data-act="pw">Change password</button>') + '<button data-act="logout">Log out</button></div></div></aside>' +
+      '<aside class="side">' + brand + profileBtn(false) + navHtml(cur) + '</aside>' +
       '<div class="main">' +
-      '<header class="topbar"><div class="row" style="flex-wrap:nowrap">' + brand + '<div class="tb-user"><img class="avatar sm" src="emblem.png" alt=""> ' + esc(me().name.split(' ')[0]) +
-      '<br>' + (vis ? '' : '<button data-act="pw">Password</button>') + '<button data-act="logout">Log out</button></div></div>' + navHtml(cur) + '</header>' +
+      '<header class="topbar"><div class="row tb-row">' + profileBtn(true) + brand + '</div>' + navHtml(cur) + '</header>' +
       (DEMO ? '<div class="demo-banner no-print"><b>Demo mode:</b> sample data saved only in this browser.</div>' : '') +
-      (vis ? '<div class="demo-banner no-print" style="background:var(--blue-soft);color:var(--blue);border-color:#c9daf6"><b>View-only access</b> approved by the Owner. It ends when you close this tab.</div>' : '') +
+      (vis ? '<div class="demo-banner no-print" style="background:var(--blue-soft);color:var(--blue);border-color:#c9daf6">' + (isMonitor() ? '<b>Read-only monitoring access</b> · Special Visitor &amp; Monitor. You can view everything shared with you; nothing can be changed from this login.' : '<b>View-only access</b> approved by the Owner. It ends when you close this tab.') + '</div>' : '') +
       '<div class="content" id="view"></div></div></div>' + bottomNav(cur);
     $$('[data-act=logout]').forEach(function (b) { b.onclick = logout; });
     $$('[data-more]').forEach(function (b) { b.onclick = function (e) { e.preventDefault(); moreSheet(cur); }; });
     $$('[data-act=pw]').forEach(function (b) { b.onclick = function () { changePassword(false); }; });
+    $$('[data-profile]').forEach(function (b) { b.onclick = function () { profileSheet(cur); }; });
     var v = $('#view');
     ({ dashboard: viewDashboard, mywork: viewMyWork, tasks: viewTasks, emergency: viewEmergency, sequence: viewSequence, subs: viewSubs,
       readings: viewReadings, broadcast: viewBroadcast, notifications: viewNotifications, attendance: viewAttendance, training: viewTraining, approvals: viewApprovals, reports: viewReports, performance: viewPerformance, summary: viewSummary, access: viewAccess, admin: viewAdmin })[cur](v);
@@ -986,7 +1015,7 @@
     var list = S.subcontractors.slice().sort(function (a, b) { return a.status === b.status ? a.name.localeCompare(b.name) : (a.status === 'pending' ? -1 : 1); });
     var h = '<div class="page-head"><div><h2>Sub-contractors</h2><div class="sub">Sub-contractors work under a supervising officer and must follow the plan. ' +
       (plan ? '' : 'New sub-contractors and their work are approved by ' + esc(approverNames('manager')) + '.') + '</div></div><div class="spacer"></div>' +
-      '<button class="btn primary" id="addSub">+ Add sub-contractor</button></div>';
+      (isVisitor() ? '' : '<button class="btn primary" id="addSub">+ Add sub-contractor</button>') + '</div>';
     h += '<div class="card"><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Sub-contractor</th><th>Trade</th><th>Supervisor</th><th>Status</th><th class="num">Open</th><th class="num">Overdue</th><th class="num">Done</th><th class="num">On-time</th><th>Plan compliance</th><th></th></tr></thead><tbody>' +
       (list.length ? list.map(function (x) {
         var ts = S.tasks.filter(function (t) { return t.subcontractor_id === x.id && t.status !== 'Cancelled'; });
@@ -999,12 +1028,12 @@
           '<td>' + (x.status === 'approved' ? (x.active ? '<span class="b b-co">Approved</span>' : '<span class="b b-ca">Inactive</span>') : x.status === 'pending' ? '<span class="b b-oh">Pending approval</span>' : '<span class="b b-od">Rejected</span>') + '</td>' +
           '<td class="num">' + open.length + '</td><td class="num"' + (od.length ? ' style="color:var(--red);font-weight:700"' : '') + '>' + od.length + '</td><td class="num">' + done.length + '</td><td class="num">' + pct(ot) + '</td>' +
           '<td><div class="score"><div class="bar"><i style="width:' + (comp || 0) + '%;background:' + col + '"></i></div><b>' + (comp == null ? '—' : comp) + '</b></div></td>' +
-          '<td class="right nowrap">' + (plan && x.status === 'approved' && x.active ? '<button class="btn sm green" data-subwa="' + esc(x.id) + '">✆</button> ' : '') + (x.status === 'approved' && x.active ? '<button class="btn sm" data-subwork="' + esc(x.id) + '">+ Work</button> ' : '') +
+          '<td class="right nowrap">' + (plan && x.status === 'approved' && x.active ? '<button class="btn sm green" data-subwa="' + esc(x.id) + '">✆</button> ' : '') + (x.status === 'approved' && x.active && !isVisitor() ? '<button class="btn sm" data-subwork="' + esc(x.id) + '">+ Work</button> ' : '') +
           '<button class="btn sm" data-subtasks="' + esc(x.id) + '">Tasks</button>' + (plan ? ' <button class="btn sm" data-subedit="' + esc(x.id) + '">Edit</button>' : '') + '</td></tr>';
       }).join('') : '<tr><td colspan="10" class="empty">No sub-contractors yet.</td></tr>') + '</tbody></table></div></div>';
     h += '<div class="card card-pad small muted" style="margin-top:16px"><b style="color:var(--ink)">Plan compliance</b> = 60% on-time completion + 40% open work not past target. Assign every piece of sub-contractor work as a task with a target date so it can be tracked.</div>';
     v.innerHTML = h;
-    $('#addSub').onclick = function () { subForm(null); };
+    if ($('#addSub')) $('#addSub').onclick = function () { subForm(null); };
     $$('[data-subedit]', v).forEach(function (b) { b.onclick = function () { subForm(sub(b.getAttribute('data-subedit'))); }; });
     $$('[data-subwork]', v).forEach(function (b) { b.onclick = function () { var x = sub(b.getAttribute('data-subwork')); taskForm(null, { subcontractor_id: x.id, assignees: [isExecutor() ? me().id : x.supervisor] }); }; });
     $$('[data-subwa]', v).forEach(function (b) { b.onclick = function () { var id = b.getAttribute('data-subwa'); openShare({ title: '✆ Send work plan · ' + subname(id), text: subMsg(id), suggest: ['s:' + id] }); }; });
@@ -1102,7 +1131,7 @@
 
   /* ================= daily reports ================= */
   function viewReports(v) {
-    var plan = canPlan(), f = ui.reports;
+    var plan = canPlan(), team = seeTeam(), f = ui.reports;
     var list = S.reports.filter(function (r) {
       if (f.who && r.user_id !== f.who) return false;
       if (f.project && r.project_id !== f.project) return false;
@@ -1111,8 +1140,8 @@
       return true;
     }).sort(function (a, b) { return a.date < b.date ? 1 : a.date > b.date ? -1 : (a.created_at < b.created_at ? 1 : -1); });
     var h = '<div class="page-head"><div><h2>Daily Site Reports</h2><div class="sub">One report per site per day: work done, manpower, material, hindrances and next-day plan.</div></div><div class="spacer"></div>' +
-      (plan ? '<button class="btn" id="csvRep">⇩ Export CSV</button>' : '') + '<button class="btn primary" data-report-new>+ Submit report</button></div>';
-    if (plan) {
+      (plan ? '<button class="btn" id="csvRep">⇩ Export CSV</button>' : '') + (isVisitor() ? '' : '<button class="btn primary" data-report-new>+ Submit report</button>') + '</div>';
+    if (team) {
       var today = todayStr();
       h += '<div class="card card-pad" style="margin-bottom:16px"><div class="row" style="margin-bottom:8px"><b>Today\'s reporting status</b><span class="small muted">' + esc(fmtD(today)) + '</span></div><div class="chips">' +
         staff().filter(function (u) { return u.role !== 'owner'; }).map(function (u) {
@@ -1123,7 +1152,7 @@
       h += '<div class="card" style="margin-bottom:16px">' + reportReminder() + '</div>';
     }
     h += '<div class="card"><div class="filters" style="grid-template-columns:repeat(4,1fr) auto">' +
-      (plan ? '<select id="rw">' + opts(staff().map(function (u) { return { v: u.id, l: u.name }; }), f.who, 'All officers') + '</select>' : '<span></span>') +
+      (team ? '<select id="rw">' + opts(staff().map(function (u) { return { v: u.id, l: u.name }; }), f.who, 'All officers') + '</select>' : '<span></span>') +
       '<select id="rp">' + opts(S.projects.map(function (p) { return { v: p.id, l: p.name }; }), f.project, 'All sites') + '</select>' +
       '<input type="date" id="rf" value="' + esc(f.from) + '" title="From date">' +
       '<input type="date" id="rt" value="' + esc(f.to) + '" title="To date"><button class="btn sm" id="rclr">Clear</button></div>';
@@ -1213,9 +1242,9 @@
   }
   function viewPerformance(v) {
     var plan = canPlan(), key = ui.perf.range, from = rangeStart(key);
-    var users = plan ? staff().filter(function (u) { return u.role !== 'owner' || S.tasks.some(function (t) { return isMineT(t, u.id); }); }) : [me()];
+    var users = seeTeam() ? staff().filter(function (u) { return u.role !== 'owner' || S.tasks.some(function (t) { return isMineT(t, u.id); }); }) : [me()];
     var rows = users.map(function (u) { return { u: u, m: perfFor(u, from) }; }).sort(function (a, b) { return (b.m.score || -1) - (a.m.score || -1); });
-    var h = '<div class="page-head"><div><h2>Employee Performance</h2><div class="sub">' + (plan ? 'Whole team' : 'Your performance') + ' · tasks assigned in the selected period</div></div><div class="spacer"></div>' +
+    var h = '<div class="page-head"><div><h2>Employee Performance</h2><div class="sub">' + (seeTeam() ? 'Whole team' : 'Your performance') + ' · tasks assigned in the selected period</div></div><div class="spacer"></div>' +
       '<select id="pr" style="width:auto">' + opts([{ v: 'month', l: 'This month' }, { v: '30', l: 'Last 30 days' }, { v: '90', l: 'Last 90 days' }], key) + '</select>' +
       (plan ? '<button class="btn" id="csvPerf">⇩ Export CSV</button>' : '') + '</div>';
     h += '<div class="card" style="margin-bottom:16px"><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Person</th><th>Score</th><th class="num">Assigned</th><th class="num">Completed</th><th class="num">Open</th><th class="num">Overdue</th><th class="num">On-time</th><th class="num">Avg response</th><th class="num">Avg resolution</th><th class="num">Emergencies closed</th><th class="num">Report days</th><th class="num">Reporting</th><th class="num">Attendance</th></tr></thead><tbody>' +
@@ -1388,7 +1417,7 @@
       '<tr><td>–</td><td><b>Visitor</b></td><td>View-only review; each login approved by the Owner under Visitor Access</td></tr></tbody></table></div></div>';
     h += '<div class="card" style="margin-bottom:16px"><div class="card-head"><h3>Users</h3><button class="btn sm primary" id="addUser">+ Add user</button></div><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Name</th><th>Login</th><th>Role</th><th>WhatsApp</th><th>Status</th><th></th></tr></thead><tbody>' +
       S.users.map(function (u) {
-        return '<tr><td><div class="row" style="flex-wrap:nowrap;gap:8px"><img class="avatar sm" src="emblem.png" alt=""><div><b>' + esc(u.name) + '</b><div class="small muted">' + esc(u.title) + '</div></div></div></td><td class="small">' + esc(u.login || u.id) + (u.email && u.email.toLowerCase() !== (u.login || '').toLowerCase() ? '<div class="muted">' + esc(u.email) + '</div>' : '') + '</td><td><span class="b ' + (u.role === 'owner' ? 'b-role' : u.role === 'visitor' ? 'b-ns' : 'b-ip') + '">' + esc(roleName(u.role)) + '</span></td><td class="nowrap">' + (u.phone ? esc(u.phone) : '<span class="muted">—</span>') + '</td><td>' + (u.active ? 'Active' : '<span class="muted">Inactive</span>') + '</td><td class="right"><button class="btn sm" data-uedit="' + esc(u.id) + '">Edit</button></td></tr>';
+        return '<tr><td><div class="row" style="flex-wrap:nowrap;gap:8px"><img class="avatar sm" src="emblem.png" alt=""><div><b>' + esc(u.name) + '</b><div class="small muted">' + esc(u.title) + '</div></div></div></td><td class="small">' + esc(u.login || u.id) + (u.email && u.email.toLowerCase() !== (u.login || '').toLowerCase() ? '<div class="muted">' + esc(u.email) + '</div>' : '') + '</td><td><span class="b ' + (u.role === 'owner' ? 'b-role' : (u.role === 'visitor' || u.role === 'monitor') ? 'b-ns' : 'b-ip') + '">' + esc(roleName(u.role)) + '</span></td><td class="nowrap">' + (u.phone ? esc(u.phone) : '<span class="muted">—</span>') + '</td><td>' + (u.active ? 'Active' : '<span class="muted">Inactive</span>') + '</td><td class="right"><button class="btn sm" data-uedit="' + esc(u.id) + '">Edit</button></td></tr>';
       }).join('') + '</tbody></table></div></div>';
     h += '<div class="card card-pad" style="margin-bottom:16px"><h3 style="margin-bottom:8px">WhatsApp team group</h3><div class="row"><input type="text" id="waGroup" value="' + esc(groupLink()) + '" placeholder="https://chat.whatsapp.com/..." style="flex:1;min-width:240px"><button class="btn primary" id="waGroupSave">Save</button></div>' +
       '<div class="small muted" style="margin-top:6px">Used by the “Team group” buttons. Stored in the Google Sheet, not in the public website files.</div></div>';
@@ -1733,7 +1762,7 @@
   }
 
   function viewReadings(v) {
-    var f = ui.reads, top = isTop(), plan = canPlan();
+    var f = ui.reads, top = isTop(), plan = seeTeam();
     var list = S.readings.filter(function (r) {
       if (f.who && r.user_id !== f.who) return false;
       if (f.project && r.project_id !== f.project) return false;
@@ -1748,7 +1777,7 @@
     var totals = {}; list.forEach(function (r) { if (r.qty !== '' && r.unit) totals[r.unit] = (totals[r.unit] || 0) + Number(r.qty); });
     var subs = S.subcontractors.filter(function (x) { return x.status === 'approved'; });
     var h = '<div class="page-head"><div><h2>Readings &amp; Activity</h2><div class="sub">' + (plan ? 'Site readings, quantities and photos logged by the team and sub-contractors.' : 'Log what you did or captured with sub-contractors – readings, quantities and photos.') + '</div></div><div class="spacer"></div>' +
-      (plan ? '<button class="btn" id="csvRd">⇩ Export CSV</button>' : '') + '<button class="btn primary" id="addRd">+ Add reading</button></div>';
+      (canPlan() ? '<button class="btn" id="csvRd">⇩ Export CSV</button>' : '') + (isVisitor() ? '' : '<button class="btn primary" id="addRd">+ Add reading</button>') + '</div>';
     var nSelects = 1 + (plan ? 2 : 0) + (top ? 1 : 0);
     h += '<div class="card"><div class="filters" style="grid-template-columns:2fr repeat(' + nSelects + ', 1fr) auto">' +
       '<input class="search" type="search" id="rq" placeholder="Search work, location, details…" value="' + esc(f.q) + '">' +
@@ -1778,7 +1807,7 @@
         (t ? '<div class="small muted">Task: <a href="#" data-goto="' + esc(t.id) + '"><span class="code">' + esc(t.code) + '</span> ' + esc(t.title) + '</a></div>' : '') +
         (imgs.length ? '<div class="thumbs" data-thumbs="' + esc(r.id) + '">' + (f.open[r.id] ? '<span class="small muted">Loading photos…</span>' : '<button class="btn sm" data-showph="' + esc(r.id) + '">📷 ' + imgs.length + ' photo' + (imgs.length > 1 ? 's' : '') + '</button>') + '</div>' : '') +
         '<div class="actions">' + ((mine || top) ? '<button class="btn sm" data-redit="' + esc(r.id) + '">Edit</button><button class="btn sm ghost-danger" data-rdel="' + esc(r.id) + '">Delete</button>' : '') +
-        (plan ? '<button class="btn sm green" data-rwa="' + esc(r.id) + '">✆ WhatsApp</button>' : '') + '</div></div>';
+        (canPlan() ? '<button class="btn sm green" data-rwa="' + esc(r.id) + '">✆ WhatsApp</button>' : '') + '</div></div>';
     }).join('') : '<div class="empty">No readings yet. Tap “+ Add reading” to log your work.</div>';
     h += '</div>';
     v.innerHTML = h;
@@ -1790,7 +1819,7 @@
     $('#rq').oninput = function () { clearTimeout(upd._t); upd._t = setTimeout(function () { upd(); var q = $('#rq'); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }, 300); };
     ['#rw', '#rp', '#rsub', '#rrec', '#rf', '#rt'].forEach(function (s) { if ($(s)) $(s).onchange = upd; });
     $('#rclr').onclick = function () { ui.reads = { who: '', project: '', sub: '', from: '', to: '', rec: '', q: '', sel: {}, open: ui.reads.open }; viewReadings(v); };
-    $('#addRd').onclick = function () { readingForm(null); };
+    if ($('#addRd')) $('#addRd').onclick = function () { readingForm(null); };
     if ($('#csvRd')) $('#csvRd').onclick = function () { exportReadings(list); };
     $$('[data-goto]', v).forEach(function (a) { a.onclick = function (e) { e.preventDefault(); openTask(a.getAttribute('data-goto')); }; });
     $$('[data-redit]', v).forEach(function (b) { b.onclick = function () { readingForm(byId(b.getAttribute('data-redit'))); }; });
@@ -1971,13 +2000,13 @@
   function viewAttendance(v) {
     ui.att = ui.att || { month: istToday().slice(0, 7) };
     var mo = ui.att.month, today = istToday(), plan = canPlan(), top = isTop();
-    var people = plan ? staff() : [me()];
+    var people = seeTeam() ? staff() : [me()];
     var y = +mo.slice(0, 4), mth = +mo.slice(5, 7), nd = new Date(Date.UTC(y, mth, 0)).getUTCDate(), map = attMap();
     var days = []; for (var i = 1; i <= nd; i++) days.push(mo + '-' + p2(i));
     var prev = dateIST(Date.UTC(y, mth - 2, 1)).slice(0, 7), next = dateIST(Date.UTC(y, mth, 1)).slice(0, 7);
     var h = '<div class="page-head"><div><h2>Attendance</h2><div class="sub">Counted when a person logs in or first opens the app each day (India time). Sundays are off. No login on a working day = <b style="color:var(--red)">Unattended</b>.' + (top ? ' Tap a cell to mark leave / holiday.' : '') + '</div></div><div class="spacer"></div>' +
       '<button class="btn sm" data-month="' + prev + '">◀</button><b>' + esc(mf.format(new Date(Date.UTC(y, mth - 1, 15)))) + '</b><button class="btn sm" data-month="' + next + '"' + (next > today.slice(0, 7) ? ' disabled' : '') + '>▶</button></div>';
-    if (plan) {
+    if (seeTeam()) {
       h += '<div class="card card-pad" style="margin-bottom:16px"><div class="row" style="margin-bottom:8px"><b>Today</b><span class="small muted">' + esc(fmtD(today)) + '</span></div><div class="chips">' + people.map(function (u) {
         var a = map[u.id + '|' + today];
         return '<span class="chip ' + (a && a.status !== 'absent' ? 'ok' : 'no') + '">' + (a && a.status !== 'absent' ? '✓ ' : '✗ ') + esc(u.name) + (a && a.first_at ? ' · ' + esc(timeIST(a.first_at)) : (a && a.status === 'leave' ? ' · leave' : ' · not logged in yet')) + '</span>';
@@ -2040,7 +2069,7 @@
   function medal(i) { return ['🥇', '🥈', '🥉'][i] || (i + 1) + '.'; }
   function scoreColor(sc) { return sc == null ? '#b8c0cc' : sc >= 80 ? 'var(--green)' : sc >= 60 ? 'var(--gold)' : 'var(--red)'; }
   function scoreboardHtml() {
-    var sb = S.scoreboard; if (!sb || isVisitor()) return '';
+    var sb = S.scoreboard; if (!sb || (isVisitor() && !isMonitor())) return '';
     var cur = sb.cur, prev = sb.prev, rows = cur.rows;
     var sRow = rows.filter(function (r) { return r.user_id === cur.star; })[0], pRow = prev.rows.filter(function (r) { return r.user_id === prev.star; })[0];
     var h = '<div class="card" style="margin-bottom:16px"><div class="card-head"><h3>🏆 Team ranking · ' + esc(cur.label) + '</h3><span class="small muted">Score out of 100 · tap a name for the score card</span></div>';
@@ -2190,6 +2219,7 @@
     owner: ['Owner (Avadh)', ['Dashboard: clear “Needs your decision” – approvals and waiting visitors.', 'Watch Emergency, overdue and the team ranking.', 'Tick readings as recorded (Readings tab, only you see it).', 'Attendance: mark leave / holiday. 5 pm: read the summary; print reports from Print Summary.', 'Your own tasks and details are visible only to you.']],
     manager: ['Manager / Project Manager', ['Approvals: decide sub-contractor work and officers’ change requests.', 'Dashboard → “Officers need your attention”: re-assign declined tasks.', 'Verify completed tasks and give 1–5 stars.', 'Send the plan or the daily team report on WhatsApp in one click.', 'Review readings, daily reports, sequence and sub-contractor compliance.']],
     planner: ['Planner (Sahil)', ['Confirm your tasks first thing.', 'Propose new tasks / edits / sequence changes (they go for approval).', 'Keep daily reports and readings up to date.', 'Check sub-contractor progress and the sequence.']],
+    monitor: ['Special Visitor & Monitor (read-only)', ['Dashboard: open work, emergencies, overdue and the team ranking.', 'Tasks: filter by site, officer or status; tap a task for its full history.', 'Sequence Plan: upcoming order of work and the full history of each site.', 'Readings, Daily Reports, Attendance and Performance show the whole team.', 'This login cannot add, edit, approve or delete anything.']],
     executor: ['Execution (Montu)', ['Confirm each task: ✓ Confirm, ✎ Need a change, or ✗ Decline.', 'Start work, post updates with %, complete with a note.', 'Add readings with photos. Raise an emergency at once if needed.', 'Submit the daily report before leaving site.']]
   };
   var TRAIN_PROCS = [
@@ -2219,7 +2249,7 @@
     h += '<div class="card card-pad" style="margin-bottom:16px;border-color:#f0d9a6;background:var(--gold-soft)"><h3 style="margin-bottom:6px">⚡ Your day at a glance – ' + esc(mine[0]) + '</h3><ol style="margin:0 0 0 18px">' + mine[1].map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ol></div>';
     h += '<div class="card" style="margin-bottom:16px"><div class="card-head"><h3>Processes – step by step</h3></div>' + TRAIN_PROCS.map(function (p, i) { return '<details class="tr-card"' + (i === 0 ? ' open' : '') + '><summary>' + esc(p[0]) + '</summary><div>' + esc(p[1]) + '</div></details>'; }).join('') + '</div>';
     if (canPlan()) h += '<div class="card" style="margin-bottom:16px"><div class="card-head"><h3>🧭 Project Manager playbook</h3></div>' + TRAIN_PM.map(function (p) { return '<details class="tr-card"><summary>' + esc(p[0]) + '</summary><ul>' + p[1].map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul></details>'; }).join('') + '</div>';
-    h += '<div class="card card-pad small muted"><b style="color:var(--ink)">Roles in one line</b><br>Owner: everything + approvals · Manager / Project Manager: plans, executes, approves officers & sub-contractors · Planner: proposes, needs approval · Execution: own tasks, readings, reports · Visitor: view-only, approved per login.</div>';
+    h += '<div class="card card-pad small muted"><b style="color:var(--ink)">Roles in one line</b><br>Owner: everything + approvals · Manager / Project Manager: plans, executes, approves officers & sub-contractors · Planner: proposes, needs approval · Execution: own tasks, readings, reports · Visitor: view-only, approved per login · Special Visitor &amp; Monitor: read-only view of the whole team.</div>';
     v.innerHTML = h;
   }
 

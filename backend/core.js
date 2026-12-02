@@ -13,6 +13,7 @@
  *   executor (Montu)   - ground-level execution of own tasks; may propose sub-contractors / sub-contractor work
  *                        -> needs Manager approval
  *   visitor            - view-only monitoring; every login must be approved by the Owner
+ *   monitor            - Special Visitor & Monitor: read-only view of the whole team (no approval per login, no changes)
  */
 var Core = (function () {
   var TABLES = {
@@ -41,7 +42,8 @@ var Core = (function () {
     manager: 'Plan & Execute · Responsible',
     planner: 'Planner (changes need approval)',
     executor: 'Ground-level Execution',
-    visitor: 'Visitor · view only'
+    visitor: 'Visitor · view only',
+    monitor: 'Special Visitor & Monitor · read-only'
   };
   var STATUSES = ['Not Started', 'In Progress', 'On Hold', 'Completed', 'Verified', 'Cancelled'];
   var OPEN = ['Not Started', 'In Progress', 'On Hold'];
@@ -53,6 +55,7 @@ var Core = (function () {
   var VISITOR_HOURS = 12;         // an approved visitor session lasts at most this long (or until the tab is closed)
   var HASH_ROUNDS = 1500;
   var VISITOR_ACTIONS = ['state', 'logout', 'history', 'counts', 'siteHistory'];
+  var MONITOR_ACTIONS = VISITOR_ACTIONS.concat(['getImages']);
   // how much history each refresh carries (older data is fetched on demand)
   var WIN = { closedDays: 120, reportDays: 60, readingDays: 90, attDays: 100, requestDays: 30, seqRevDays: 180 };
   var ARCHIVE_DAYS = 180;
@@ -151,14 +154,15 @@ var Core = (function () {
   function role(u) { return u.role === 'officer' ? 'executor' : u.role; }
   function isTop(u) { return role(u) === 'owner'; }
   function canPlan(u) { var r = role(u); return r === 'owner' || r === 'manager'; }
-  function isVisitor(u) { return role(u) === 'visitor'; }
+  function isVisitor(u) { var r = role(u); return r === 'visitor' || r === 'monitor'; }   // read-only guests
+  function isMonitor(u) { return role(u) === 'monitor'; }
   function canApprove(u, req) { return isTop(u) || (role(u) === 'manager' && req.approver_role === 'manager'); }
   function nowIso(env) { return (env.now ? env.now() : new Date()).toISOString(); }
 
   // level: 'plan' (owner/manager: phone + email), 'self', or anything else (no contact details)
   function publicUser(u, level) {
     var o = { id: u.id, name: u.name, role: role(u), title: u.title, active: bool(u.active), phone: '', email: '', since: u.created_at ? istDate(u.created_at) : '' };
-    if (level === 'plan' || level === 'self') { o.phone = u.phone || ''; o.email = u.email || ''; o.must_change = bool(u.must_change); }
+    if (level === 'plan' || level === 'self') { o.phone = u.phone || ''; o.email = u.email || ''; o.must_change = bool(u.must_change) && !isVisitor(u); }
     if (level === 'plan') o.login = loginOf(u);
     return o;
   }
@@ -358,7 +362,7 @@ var Core = (function () {
 
   function parseJson(v) { try { return v ? JSON.parse(v) : {}; } catch (e) { return {}; } }
   function state(db, me, now) {
-    var r = role(me), top = isTop(me), plan = canPlan(me), vis = r === 'visitor';
+    var r = role(me), top = isTop(me), plan = canPlan(me), vis = r === 'visitor', mon = r === 'monitor', team = plan || mon;
     var oset0 = top ? {} : ownerIdSet(db);
     var tcut = addMs(now, -WIN.closedDays * 864e5);
     var tasks = db.all('tasks').filter(function (t) { return taskInWindow(t, tcut) && canSeeTask(db, me, t); }).map(function (t) { return mapTaskFor(db, me, t); });
@@ -366,7 +370,7 @@ var Core = (function () {
     var recent = db.all('updates').filter(function (u) { return ids[u.task_id]; })
       .sort(function (a, b) { return a.at < b.at ? 1 : -1; }).slice(0, 40);
     var cutoff = addMs(now, -WIN.requestDays * 864e5);
-    var requests = vis ? [] : db.all('requests').filter(function (q) {
+    var requests = (vis || mon) ? [] : db.all('requests').filter(function (q) {
       return (top || (r === 'manager' && q.approver_role === 'manager') || q.requested_by === me.id) &&
         (q.status === 'pending' || q.created_at >= cutoff);
     }).map(function (q) {
@@ -381,11 +385,11 @@ var Core = (function () {
     var notes = vis ? [] : db.all('notifications').filter(function (x) { return x.user_id === me.id; })
       .sort(function (a, b) { return a.at < b.at ? 1 : -1; }).slice(0, 60).map(function (x) { return { id: x.id, at: x.at, kind: x.kind, task_id: x.task_id, title: x.title, body: x.body, read: x.read, urgent: x.urgent }; });
     var acut = istDate(addMs(now, -WIN.attDays * 864e5));
-    var att = vis ? [] : db.all('attendance').filter(function (x) { return (plan || x.user_id === me.id) && !oset0[x.user_id] && x.date >= acut; })
+    var att = vis ? [] : db.all('attendance').filter(function (x) { return (team || x.user_id === me.id) && !oset0[x.user_id] && x.date >= acut; })
       .map(function (x) { return { user_id: x.user_id, date: x.date, first_at: x.first_at, status: x.status, note: x.note }; });
     var lvl = plan ? 'plan' : 'self';
     var rcut = addMs(now, -WIN.readingDays * 864e5), repCut = istDate(addMs(now, -WIN.reportDays * 864e5)), srCut = addMs(now, -WIN.seqRevDays * 864e5);
-    var readings = vis ? [] : db.all('readings').filter(function (x) { return (plan || x.user_id === me.id) && !oset0[x.user_id] && (x.created_at >= rcut || (top && !bool(x.recorded))); })
+    var readings = vis ? [] : db.all('readings').filter(function (x) { return (team || x.user_id === me.id) && !oset0[x.user_id] && (x.created_at >= rcut || (top && !bool(x.recorded))); })
       .sort(function (a, b) { return a.at < b.at ? 1 : -1; }).slice(0, 400).map(function (x) {
         var c = {}; TABLES.readings.forEach(function (k) { c[k] = x[k] == null ? '' : x[k]; });
         if (!top) { c.recorded = ''; c.recorded_by = ''; c.recorded_at = ''; }   // "recorded" is for the Owner's internal use only
@@ -395,7 +399,7 @@ var Core = (function () {
     if (plan) db.all('settings').forEach(function (x) { settings[x.key] = x.value; });
     return {
       me: publicUser(me, 'plan' === lvl ? 'plan' : 'self'),
-      users: db.all('users').filter(function (u) { return !vis || !isVisitor(u); }).map(function (u) {
+      users: db.all('users').filter(function (u) { return !(vis || mon) || !isVisitor(u) || u.id === me.id; }).map(function (u) {
         if (!top && role(u) === 'owner') return { id: u.id, name: 'Management', role: 'owner', title: '', active: true, phone: '', email: '', since: '', hidden: true };
         return publicUser(u, vis ? 'none' : (plan ? 'plan' : (u.id === me.id ? 'self' : 'none')));
       }),
@@ -403,10 +407,10 @@ var Core = (function () {
       projects: db.all('projects').map(function (p) { return { id: p.id, name: p.name, location: p.location, active: bool(p.active) }; }),
       tasks: tasks, recent: recent,
       seqRevisions: db.all('revisions').filter(function (x) { return !x.task_id && x.at >= srCut; }),
-      reports: vis ? [] : db.all('reports').filter(function (x) { return (plan || x.user_id === me.id) && !oset0[x.user_id] && x.date >= repCut; }),
+      reports: vis ? [] : db.all('reports').filter(function (x) { return (team || x.user_id === me.id) && !oset0[x.user_id] && x.date >= repCut; }),
       scoreboard: vis ? null : scoreboard(db, now),
       subcontractors: db.all('subcontractors').filter(function (x) { return !vis || x.status === 'approved'; }).map(function (x) {
-        return { id: x.id, name: x.name, trade: x.trade, phone: vis ? '' : x.phone, supervisor: x.supervisor, status: x.status,
+        return { id: x.id, name: x.name, trade: x.trade, phone: (vis || mon) ? '' : x.phone, supervisor: x.supervisor, status: x.status,
           active: bool(x.active), created_by: x.created_by, created_at: x.created_at, approved_by: x.approved_by };
       }),
       requests: requests, visitors: visitors, roles: ROLES, window: WIN, rev: (db.find('settings', 'data_rev', 'key') || {}).value || '',
@@ -443,8 +447,9 @@ var Core = (function () {
     if (sess.status === 'rejected') fail('ACCESS_REJECTED');
     var me = db.find('users', sess.user_id);
     if (!me || !bool(me.active)) fail('SESSION_EXPIRED');
-    if (isVisitor(me) && VISITOR_ACTIONS.indexOf(action) < 0) fail('Visitor access is view-only');
-    if (bool(me.must_change) && ['state', 'counts', 'changePassword', 'logout'].indexOf(action) < 0) fail('PASSWORD_CHANGE_REQUIRED');
+    if (isMonitor(me) && MONITOR_ACTIONS.indexOf(action) < 0) fail('Read-only access: this login cannot make changes');
+    if (isVisitor(me) && !isMonitor(me) && VISITOR_ACTIONS.indexOf(action) < 0) fail('Visitor access is view-only');
+    if (bool(me.must_change) && !isVisitor(me) && ['state', 'counts', 'changePassword', 'logout'].indexOf(action) < 0) fail('PASSWORD_CHANGE_REQUIRED');
     markAttendance(db, me, sess, env, now);
 
     var result = {};
@@ -506,7 +511,7 @@ var Core = (function () {
     var vcut = addMs(now, -30 * 864e5);
     db.remove('sessions', function (x) { return x.expires_at < now && (!x.visitor_name || x.created_at < vcut); });
     var token = env.uid() + env.uid();
-    if (isVisitor(u)) {
+    if (role(u) === 'visitor') {
       var name = s(data.visitor_name);
       if (!name) fail('VISITOR_NAME_REQUIRED');
       var code = String(1000 + Math.floor(Math.random() * 9000));
@@ -1060,7 +1065,7 @@ var Core = (function () {
 
   /* ---------- readings / activity log (with photos) ---------- */
   function parseImages(v) { var a = []; try { a = JSON.parse(v || '[]'); } catch (e) { } return Array.isArray(a) ? a : []; }
-  function canSeeReading(db, me, x) { return !isVisitor(me) && (isTop(me) || (!ownerIdSet(db)[x.user_id] && (canPlan(me) || x.user_id === me.id))); }
+  function canSeeReading(db, me, x) { return (!isVisitor(me) || isMonitor(me)) && (isTop(me) || (!ownerIdSet(db)[x.user_id] && (canPlan(me) || isMonitor(me) || x.user_id === me.id))); }
   function dropImages(env, list) {
     if (!env.files || !env.files.remove) return;
     list.forEach(function (im) { try { env.files.remove(im.f); env.files.remove(im.t); } catch (e) { } });
