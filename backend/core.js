@@ -17,16 +17,16 @@
  */
 var Core = (function () {
   var TABLES = {
-    users: ['id', 'login', 'name', 'role', 'title', 'phone', 'email', 'active', 'salt', 'hash', 'fails', 'locked_until', 'must_change', 'created_at'],
+    users: ['id', 'login', 'name', 'role', 'title', 'phone', 'email', 'active', 'salt', 'hash', 'fails', 'locked_until', 'must_change', 'created_at', 'policy_ack'],
     sessions: ['id', 'token', 'user_id', 'created_at', 'expires_at', 'status', 'visitor_name', 'code', 'approved_by', 'approved_at', 'att_date'],
     projects: ['id', 'name', 'location', 'active', 'created_at'],
     tasks: ['id', 'code', 'project_id', 'title', 'description', 'category', 'priority', 'assignee', 'assignees', 'subcontractor_id', 'seq',
       'depends_on', 'planned_start', 'due_at', 'status', 'progress', 'created_by', 'created_at', 'assigned_at',
-      'acknowledged_at', 'started_at', 'completed_at', 'verified_at', 'verified_by', 'resolution', 'revision', 'completed_by', 'responses', 'difficulty', 'rating', 'reopens', 'updated_at', 'start_rule', 'dur_h'],
+      'acknowledged_at', 'started_at', 'completed_at', 'verified_at', 'verified_by', 'resolution', 'revision', 'completed_by', 'responses', 'difficulty', 'rating', 'reopens', 'updated_at', 'start_rule', 'dur_h', 'esc_at'],
     updates: ['id', 'task_id', 'user_id', 'at', 'kind', 'from_status', 'to_status', 'progress', 'note'],
     revisions: ['id', 'task_id', 'project_id', 'user_id', 'at', 'field', 'old_value', 'new_value', 'reason', 'rev_no', 'approved_by'],
     reports: ['id', 'user_id', 'date', 'project_id', 'work_done', 'manpower', 'materials', 'issues', 'next_plan',
-      'weather', 'created_at', 'updated_at'],
+      'weather', 'created_at', 'updated_at', 'emg_notes'],
     subcontractors: ['id', 'name', 'trade', 'phone', 'supervisor', 'status', 'active', 'created_by', 'created_at', 'approved_by', 'approved_at'],
     requests: ['id', 'type', 'task_id', 'project_id', 'requested_by', 'approver_role', 'status', 'payload', 'summary', 'reason',
       'created_at', 'decided_by', 'decided_at', 'decision_note'],
@@ -35,7 +35,12 @@ var Core = (function () {
     settings: ['key', 'value'],
     archive_updates: ['id', 'task_id', 'user_id', 'at', 'kind', 'from_status', 'to_status', 'progress', 'note'],
     notifications: ['id', 'user_id', 'at', 'kind', 'task_id', 'title', 'body', 'read', 'emailed', 'urgent'],
-    attendance: ['id', 'user_id', 'date', 'first_at', 'status', 'marked_by', 'note']
+    attendance: ['id', 'user_id', 'date', 'first_at', 'status', 'marked_by', 'note'],
+    checkins: ['id', 'user_id', 'date', 'task_id', 'status', 'note', 'eta', 'at'],
+    resources: ['id', 'kind', 'name', 'capacity', 'unit', 'active', 'created_at'],
+    allocations: ['id', 'date', 'task_id', 'kind', 'ref_id', 'qty', 'note', 'by', 'at'],
+    payplans: ['user_id', 'scheme', 'base', 'step', 'base_month', 'bonus_min', 'bonus_max', 'share_min', 'share_max', 'note', 'updated_at'],
+    payroll: ['id', 'month', 'user_id', 'scheme', 'score', 'amount', 'bonus', 'share', 'profit', 'note', 'locked_by', 'locked_at']
   };
   var ROLES = {
     owner: 'Owner · Planner & Execution Officer',
@@ -57,7 +62,7 @@ var Core = (function () {
   var VISITOR_ACTIONS = ['state', 'logout', 'history', 'counts', 'siteHistory'];
   var MONITOR_ACTIONS = VISITOR_ACTIONS.concat(['getImages']);
   // how much history each refresh carries (older data is fetched on demand)
-  var WIN = { closedDays: 120, reportDays: 60, readingDays: 90, attDays: 100, requestDays: 30, seqRevDays: 180 };
+  var WIN = { checkinDays: 14, allocBackDays: 14, allocAheadDays: 60, closedDays: 120, reportDays: 60, readingDays: 90, attDays: 100, requestDays: 30, seqRevDays: 180 };
   var ARCHIVE_DAYS = 180;
   var MAX_FAILS = 5;              // wrong passwords before a temporary lock
   var LOCK_MIN = 15;              // lock duration (minutes)
@@ -114,7 +119,7 @@ var Core = (function () {
 
   /* ---------- tiny table layer over a store {load(t), save(t, rows)} ---------- */
   var LOG_TABLES = { updates: 1, archive_updates: 1, revisions: 1 };   // only ever appended to
-  var READ_ACTIONS = ['ping', 'state', 'counts', 'history', 'getImages', 'summary', 'siteHistory', 'exportTasks'];
+  var READ_ACTIONS = ['ping', 'state', 'counts', 'history', 'getImages', 'summary', 'siteHistory', 'exportTasks', 'payroll'];
   function makeDb(store, track) {
     // Tracks what changed so the backend writes as little as possible:
     //   only new rows -> append; a few edited rows -> patch those rows; deletions -> rewrite the table.
@@ -164,6 +169,7 @@ var Core = (function () {
     var o = { id: u.id, name: u.name, role: role(u), title: u.title, active: bool(u.active), phone: '', email: '', since: u.created_at ? istDate(u.created_at) : '' };
     if (level === 'plan' || level === 'self') { o.phone = u.phone || ''; o.email = u.email || ''; o.must_change = bool(u.must_change) && !isVisitor(u); }
     if (level === 'plan') o.login = loginOf(u);
+    if (level === 'plan' || level === 'self') o.policy = s(u.policy_ack);
     return o;
   }
   function loginOf(u) { return s(u.login || u.id).toLowerCase(); }
@@ -250,6 +256,7 @@ var Core = (function () {
   function notify(db, env, now, uid, kind, task, title, body, urgent) {
     var u = uid ? db.find('users', uid) : null;
     if (!u || !bool(u.active) || isVisitor(u)) return;
+    if (task && task.id && !canSeeTask(db, u, task)) return;   // never tell anyone about work they cannot see (Owner privacy)
     db.insert('notifications', { id: env.uid(), user_id: uid, at: now, kind: kind, task_id: task ? task.id : '', title: title,
       body: body || '', read: '', emailed: '', urgent: urgent ? 'true' : '' });
   }
@@ -297,7 +304,7 @@ var Core = (function () {
   }
 
   /* ---------- setup / seeding ---------- */
-  function setup(store, seedUsers, env, seedSettings) {
+  function setup(store, seedUsers, env, seedSettings, seedPay) {
     env = env || {};
     var db = makeDb(store);
     var msgs = [];
@@ -323,6 +330,12 @@ var Core = (function () {
       db.insert('projects', { id: env.uid(), name: 'Head Office / General', location: '', active: 'true', created_at: now });
       msgs.push('Created default site "Head Office / General"');
     }
+    (seedPay || []).forEach(function (p) {
+      var pu = db.find('users', p.user_id); if (!pu || isTop(pu) || isVisitor(pu) || db.find('payplans', p.user_id, 'user_id')) return;
+      var row = {}; TABLES.payplans.forEach(function (k) { row[k] = p[k] == null ? '' : p[k]; }); row.updated_at = now;
+      db.insert('payplans', row); msgs.push('Pay plan added: ' + p.user_id);
+    });
+    if (!db.find('settings', 'checkin_since', 'key')) { db.insert('settings', { key: 'checkin_since', value: istDate(now) }); msgs.push('Morning updates count in scores from ' + istDate(now)); }
     Object.keys(seedSettings || {}).forEach(function (k) {
       var row = db.find('settings', k, 'key');
       if (!row) { db.insert('settings', { key: k, value: seedSettings[k] }); msgs.push('Setting added: ' + k); }
@@ -395,6 +408,12 @@ var Core = (function () {
         if (!top) { c.recorded = ''; c.recorded_by = ''; c.recorded_at = ''; }   // "recorded" is for the Owner's internal use only
         return c;
       });
+    var ccut = istDate(addMs(now, -WIN.checkinDays * 864e5));
+    var checkins = vis ? [] : db.all('checkins').filter(function (x) { return (team || r === 'planner' || x.user_id === me.id) && !oset0[x.user_id] && x.date >= ccut && (!x.task_id || ids[x.task_id]); });
+    var aFrom = istDate(addMs(now, -WIN.allocBackDays * 864e5)), aTo = istDate(addMs(now, WIN.allocAheadDays * 864e5));
+    var allocations = vis ? [] : db.all('allocations').filter(function (x) { return x.date >= aFrom && x.date <= aTo && ids[x.task_id] && !(x.kind === 'supervisor' && oset0[x.ref_id]); })
+      .map(function (x) { return { id: x.id, date: x.date, task_id: x.task_id, kind: x.kind, ref_id: x.ref_id, qty: num(x.qty) || 1, note: x.note }; });
+    var resources = vis ? [] : db.all('resources').map(function (x) { return { id: x.id, kind: x.kind, name: x.name, capacity: num(x.capacity) || 1, unit: x.unit, active: bool(x.active) }; });
     var settings = {};
     if (plan) db.all('settings').forEach(function (x) { settings[x.key] = x.value; });
     return {
@@ -414,6 +433,7 @@ var Core = (function () {
           active: bool(x.active), created_by: x.created_by, created_at: x.created_at, approved_by: x.approved_by };
       }),
       requests: requests, visitors: visitors, roles: ROLES, window: WIN, rev: (db.find('settings', 'data_rev', 'key') || {}).value || '',
+      checkins: checkins, allocations: allocations, resources: resources, policyVer: POLICY_VER,
       serverTime: now
     };
   }
@@ -480,6 +500,14 @@ var Core = (function () {
       case 'uploadImage': return { ok: true, image: uploadImage(me, data, env, now) };
       case 'getImages': return { ok: true, images: getImages(db, me, data, env) };
       case 'saveSettings': saveSettings(db, me, data); break;
+      case 'saveCheckin': saveCheckin(db, me, data, env, now); break;
+      case 'saveResource': saveResource(db, me, data, env, now); break;
+      case 'saveAllocation': result = saveAllocation(db, me, data, env, now); break;
+      case 'deleteAllocation': deleteAllocation(db, me, data); break;
+      case 'ackPolicy': ackPolicy(db, me, now); break;
+      case 'payroll': return { ok: true, pay: payroll(db, me, now) };
+      case 'savePayPlan': savePayPlan(db, me, data, now); break;
+      case 'lockPayroll': lockPayroll(db, me, data, env, now); break;
       case 'summary': return { ok: true, summary: summary(db, me, data) };
       case 'siteHistory': return { ok: true, history: siteHistory(db, me, data) };
       case 'exportTasks': return { ok: true, tasks: exportTasks(db, me) };
@@ -1045,10 +1073,10 @@ var Core = (function () {
   /* ---------- reports, sites, users ---------- */
   function saveReport(db, me, d, env, now) {
     var f = { date: s(d.date), project_id: s(d.project_id), work_done: s(d.work_done), manpower: s(d.manpower),
-      materials: s(d.materials), issues: s(d.issues), next_plan: s(d.next_plan), weather: s(d.weather) };
+      materials: s(d.materials), issues: s(d.issues), next_plan: s(d.next_plan), weather: s(d.weather), emg_notes: s(d.emg_notes) };
     if (!/^\d{4}-\d{2}-\d{2}$/.test(f.date)) fail('Report date is required');
     if (!db.find('projects', f.project_id)) fail('Select a valid site / project');
-    if (!f.work_done) fail('Please describe the work done');
+    if (!f.work_done && !f.emg_notes) fail('Please describe the work done (emergency or other activities)');
     if (d.id) {
       var r = db.find('reports', d.id);
       if (!r) fail('Report not found');
@@ -1241,8 +1269,8 @@ var Core = (function () {
   }
 
   /* ---------- scoreboard: ranking out of 100 (Owner not ranked) ---------- */
-  var SCORE_W = { att: 15, timely: 25, diff: 20, quality: 15, report: 10, backlog: 10, resp: 5 };
-  var SCORE_LABEL = { att: 'Attendance', timely: 'Timely delivery', diff: 'Task difficulty handled', quality: 'Work acceptance & rating', report: 'Planning – daily reports', backlog: 'Clearing – no overdue backlog', resp: 'Responsiveness (confirms in 4 h)' };
+  var SCORE_W = { att: 10, timely: 25, diff: 15, quality: 15, report: 10, checkin: 10, backlog: 10, resp: 5 };
+  var SCORE_LABEL = { att: 'Attendance', timely: 'Timely delivery', diff: 'Task difficulty handled', quality: 'Work acceptance & rating', report: 'Planning – daily reports', checkin: 'Morning update on today\'s plan', backlog: 'Clearing – no overdue backlog', resp: 'Responsiveness (confirms in 4 h)' };
   function monthRange(now, offset) {
     var d = istDate(now), y = +d.slice(0, 4), m = +d.slice(5, 7) - 1 + offset, first = new Date(Date.UTC(y, m, 1));
     return { start: Date.UTC(y, m, 1) - TZ_MIN * 60000, end: Date.UTC(y, m + 1, 1) - TZ_MIN * 60000, key: first.toISOString().slice(0, 7), label: MON[first.getUTCMonth()] + ' ' + first.getUTCFullYear() };
@@ -1251,7 +1279,10 @@ var Core = (function () {
     var d = Date.parse(from + 'T00:00:00Z'), e = Date.parse(to + 'T00:00:00Z');
     for (var i = 0; i < 400 && d <= e; i++, d += 864e5) fn(new Date(d).toISOString().slice(0, 10), new Date(d).getUTCDay());
   }
-  function scoreFor(db, u, R, now, attRows, repRows) {
+  function scoreFor(db, u, R, now, attRows, repRows, ciRows) {
+    ciRows = ciRows || db.all('checkins');
+    var ciSince = (db.find('settings', 'checkin_since', 'key') || {}).value || '', ciDays = {};
+    ciRows.forEach(function (c) { if (c.user_id === u.id) ciDays[c.date] = 1; });
     var uid = u.id, today = istDate(now), nowMs = Date.parse(now);
     var inR = function (iso) { var x = Date.parse(iso); return !isNaN(x) && x >= R.start && x < R.end; };
     var T = db.all('tasks').filter(function (t) { return t.status !== 'Cancelled' && isAssignee(t, uid) && (inR(t.assigned_at) || inR(t.completed_at)); });
@@ -1270,13 +1301,15 @@ var Core = (function () {
     var from = u.created_at && istDate(u.created_at) > first ? istDate(u.created_at) : first, pres = 0, abs = 0, wd = 0, repDays = {};
     var amap = {}; attRows.forEach(function (a) { if (a.user_id === uid) amap[a.date] = a.status; });
     repRows.forEach(function (r) { if (r.user_id === uid) repDays[r.date] = 1; });
-    var repN = 0;
+    var repN = 0, ciWd = 0, ciN = 0;
     eachDate(from, last, function (d, dow) {
       if (dow === 0) return;
       wd++; if (repDays[d]) repN++;
-      var st = amap[d];
-      if (st === 'present') pres++; else if (st === 'absent') abs++; else if (st === 'leave' || st === 'holiday') wd--; else if (d !== today) abs++;
+      var st = amap[d], off = st === 'leave' || st === 'holiday';
+      if (ciSince && d >= ciSince && !off && (d !== today || ciDays[d])) { ciWd++; if (ciDays[d]) ciN++; }
+      if (st === 'present') pres++; else if (st === 'absent') abs++; else if (off) wd--; else if (d !== today) abs++;
     });
+    var checkin = ciWd ? ciN / ciWd : null;
     var att = (pres + abs) ? pres / (pres + abs) : null, report = wd > 0 ? Math.min(1, repN / Math.max(1, wd)) : null;
     var open = db.all('tasks').filter(function (t) { return OPEN.indexOf(t.status) >= 0 && isAssignee(t, uid); });
     var odN = open.filter(function (t) { return t.due_at && Date.parse(t.due_at) < nowMs; }).length;
@@ -1288,22 +1321,230 @@ var Core = (function () {
       if (good) { okR++; denR++; } else if (nowMs - a0 > 4 * 3600e3) denR++;
     });
     var resp = denR ? okR / denR : null;
-    var comps = { att: att, timely: timely, diff: diff, quality: quality, report: report, backlog: backlog, resp: resp };
+    var comps = { att: att, timely: timely, diff: diff, quality: quality, report: report, checkin: checkin, backlog: backlog, resp: resp };
     var wsum = 0, acc = 0;
     Object.keys(SCORE_W).forEach(function (k) { if (comps[k] != null) { wsum += SCORE_W[k]; acc += SCORE_W[k] * comps[k]; } });
     return { user_id: uid, score: wsum ? Math.round(acc / wsum * 100) : null, comps: comps, n: { assigned: T.length, done: done.length } };
   }
   function scoreboard(db, now) {
     var users = db.all('users').filter(function (u) { return bool(u.active) && !isVisitor(u) && role(u) !== 'owner'; });
-    var attRows = db.all('attendance'), repRows = db.all('reports');
+    var attRows = db.all('attendance'), repRows = db.all('reports'), ciRows = db.all('checkins');
     var build = function (off) {
-      var R = monthRange(now, off), rows = users.map(function (u) { return scoreFor(db, u, R, now, attRows, repRows); });
+      var R = monthRange(now, off), rows = users.map(function (u) { return scoreFor(db, u, R, now, attRows, repRows, ciRows); });
       rows.sort(function (a, b) { return (b.score == null ? -1 : b.score) - (a.score == null ? -1 : a.score) || b.n.done - a.n.done; });
       rows.forEach(function (r, i) { r.rank = i + 1; });
       var star = rows.length && rows[0].score != null && rows[0].score > 0 ? rows[0].user_id : '';
       return { key: R.key, label: R.label, rows: rows, star: star };
     };
     return { cur: build(0), prev: build(-1), weights: SCORE_W, labels: SCORE_LABEL };
+  }
+
+  /* ---------- morning update on today's plan ---------- */
+  var CHECKIN_ST = { working: 'Working on this today', arrived: 'Team arrived at this work', waiting: 'Waiting for others', planned: 'Planned later today', done_today: 'Will finish today', not_today: 'Not today' };
+  var DAY_ST = { normal: 'Normal working day', arrived: 'Team arrived on site', material: 'Material arrived', waiting: 'Waiting for UGVCL / client / others', weather: 'Work stopped - weather', off: 'Site closed today' };
+  function saveCheckin(db, me, d, env, now) {
+    var today = istDate(now), date = s(d.date) || today;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date > today || date < istDate(addMs(now, -3 * 864e5))) fail('Morning updates are for today (or the last 3 days)');
+    var items = Array.isArray(d.items) ? d.items.slice(0, 40) : [], g = d.general || {};
+    if (!items.length && !s(g.status) && !s(g.note)) fail('Choose a status for at least one task, or write a note');
+    if (s(g.status) && !DAY_ST[s(g.status)]) fail('Invalid site status');
+    var mine = db.all('checkins').filter(function (x) { return x.user_id === me.id && x.date === date; });
+    var put = function (taskId, st, note, eta) {
+      var row = mine.filter(function (x) { return x.task_id === taskId; })[0], v = { status: st, note: s(note).slice(0, 300), eta: s(eta).slice(0, 30), at: now };
+      if (row) { for (var k in v) row[k] = v[k]; db.touch('checkins'); }
+      else db.insert('checkins', { id: env.uid(), user_id: me.id, date: date, task_id: taskId, status: v.status, note: v.note, eta: v.eta, at: now });
+    };
+    items.forEach(function (it) {
+      var t = db.find('tasks', s(it.task_id));
+      if (!t || !canSeeTask(db, me, t)) fail('Task not found');
+      if (!CHECKIN_ST[s(it.status)]) fail('Choose a status for ' + t.code);
+    });
+    if (s(g.status) || s(g.note)) put('', s(g.status), g.note, g.eta);
+    items.forEach(function (it) { put(s(it.task_id), s(it.status), it.note, it.eta); });
+  }
+  /** Morning job (about 8 am India time, Mon-Sat): asks every officer for the morning update on today's plan. */
+  function prepareMorning(store, env) {
+    var db = makeDb(store), now = nowIso(env), today = istDate(now), n = 0;
+    if (new Date(today + 'T00:00:00Z').getUTCDay() === 0) return 0;
+    var endToday = new Date(istDayStartMs(now) + 864e5).toISOString();
+    db.all('users').forEach(function (u) {
+      if (!bool(u.active) || isVisitor(u) || role(u) === 'owner') return;
+      var list = db.all('tasks').filter(function (t) {
+        return OPEN.indexOf(t.status) >= 0 && isAssignee(t, u.id) && !(s(t.start_rule) === 'after' && !s(t.planned_start)) && (!s(t.planned_start) || t.planned_start < endToday);
+      }).sort(function (x, y) { return (x.priority === 'Emergency' ? 0 : 1) - (y.priority === 'Emergency' ? 0 : 1) || String(x.due_at || 'z').localeCompare(String(y.due_at || 'z')); });
+      var lines = list.slice(0, 8).map(function (t) { return t.code + ' ' + t.title + (t.due_at ? ' (target ' + fmtIST(t.due_at) + ')' : ''); });
+      notify(db, env, now, u.id, 'morning', null, '☀ Morning update - ' + (list.length ? list.length + ' task' + (list.length > 1 ? 's' : '') + ' on today\'s plan' : 'share today\'s plan'),
+        (lines.length ? 'Today: ' + lines.join('; ') + (list.length > 8 ? ' and ' + (list.length - 8) + ' more' : '') + '. ' : '') +
+        'Open the app -> Today\'s Plan and tell the team: working on it, team arrived, waiting for UGVCL / client and by when. It counts in your monthly score.', false);
+      n++;
+    });
+    db.commit();
+    return n;
+  }
+
+  /* ---------- resource planner: supervisors, machines, manpower, sub-contractors per task and day ---------- */
+  var RES_KINDS = { machine: 'Machine', crew: 'Manpower crew' };
+  var ALLOC_KINDS = ['supervisor', 'machine', 'crew', 'sub'];
+  function canSchedule(u) { var r = role(u); return r === 'owner' || r === 'manager' || r === 'planner'; }
+  function saveResource(db, me, d, env, now) {
+    if (!canSchedule(me)) fail('Only the Owner, Manager or Planner can manage machines and crews');
+    var kind = s(d.kind), name = s(d.name).slice(0, 80), cap = Math.max(1, Math.min(999, Math.round(num(d.capacity)) || 1));
+    if (!RES_KINDS[kind]) fail('Choose machine or manpower crew');
+    if (!name) fail('Name is required');
+    if (s(d.id)) {
+      var r = db.find('resources', s(d.id)); if (!r) fail('Not found');
+      r.kind = kind; r.name = name; r.capacity = cap; r.unit = s(d.unit).slice(0, 20); r.active = d.active === false || d.active === 'false' ? 'false' : 'true'; db.touch('resources'); return;
+    }
+    db.insert('resources', { id: env.uid(), kind: kind, name: name, capacity: cap, unit: s(d.unit).slice(0, 20), active: 'true', created_at: now });
+  }
+  function saveAllocation(db, me, d, env, now) {
+    if (!canSchedule(me)) fail('Only the Owner, Manager or Planner can plan resources');
+    var a = s(d.id) ? db.find('allocations', s(d.id)) : null;
+    if (s(d.id) && !a) fail('This plan entry was removed by someone else - refresh');
+    var pick = function (k) { return d[k] != null && s(d[k]) !== '' ? s(d[k]) : (a ? s(a[k]) : ''); };
+    var f = { date: pick('date'), task_id: pick('task_id'), kind: pick('kind'), ref_id: pick('ref_id'),
+      qty: d.qty != null && s(d.qty) !== '' ? Math.max(1, Math.min(999, Math.round(num(d.qty)) || 1)) : (a ? num(a.qty) || 1 : 1), note: d.note != null ? s(d.note).slice(0, 200) : (a ? s(a.note) : '') };
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(f.date)) fail('Choose a date');
+    if (ALLOC_KINDS.indexOf(f.kind) < 0) fail('Invalid resource type');
+    var t = db.find('tasks', f.task_id);
+    if (!t || !canSeeTask(db, me, t) || t.status === 'Cancelled') fail('Choose a valid task');
+    if (f.kind === 'supervisor') { var su = db.find('users', f.ref_id); if (!su || !bool(su.active) || isVisitor(su)) fail('Choose an active supervisor'); }
+    else if (f.kind === 'sub') { var sc = db.find('subcontractors', f.ref_id); if (!sc || sc.status !== 'approved' || !bool(sc.active)) fail('Choose an approved sub-contractor'); }
+    else { var rs = db.find('resources', f.ref_id); if (!rs || rs.kind !== f.kind || !bool(rs.active)) fail('Choose an active ' + RES_KINDS[f.kind].toLowerCase()); }
+    var newSup = f.kind === 'supervisor' && f.ref_id !== me.id && (!a || a.ref_id !== f.ref_id || a.date !== f.date);
+    if (a) { for (var k in f) a[k] = f[k]; a.by = me.id; a.at = now; db.touch('allocations'); }
+    else { a = { id: env.uid(), by: me.id, at: now }; for (var k2 in f) a[k2] = f[k2]; db.insert('allocations', a); }
+    if (newSup) notify(db, env, now, f.ref_id, 'plan', t, '🧭 You supervise ' + t.code + ' on ' + fmtIST(f.date + 'T03:30:00.000Z').slice(0, 11),
+      t.title + ' - planned by ' + me.name + (f.note ? '. Note: ' + f.note : '') + '. See Resource Planner in the app.', false);
+    return { id: a.id };
+  }
+  function deleteAllocation(db, me, d) {
+    if (!canSchedule(me)) fail('Only the Owner, Manager or Planner can plan resources');
+    if (!db.find('allocations', s(d.id))) fail('Already removed');
+    db.remove('allocations', function (x) { return x.id === s(d.id); });
+  }
+
+  /* ---------- emergencies not resolved on time: reminder every 12 hours ---------- */
+  var SYSTEM = { id: '', name: 'System' };
+  function escalateEmergencies(store, env) {
+    var db = makeDb(store), now = nowIso(env), nowMs = Date.parse(now), n = 0;
+    db.all('tasks').forEach(function (t) {
+      if (t.priority !== 'Emergency' || OPEN.indexOf(t.status) < 0 || !s(t.due_at) || t.due_at > now) return;
+      var last = Math.max(Date.parse(s(t.esc_at)) || 0, s(t.esc_at) ? (Date.parse(s(t.updated_at)) || 0) : 0);
+      if (s(t.esc_at) && nowMs - last < 12 * 3600e3) return;
+      var hrs = Math.round((nowMs - Date.parse(t.due_at)) / 3600e3);
+      var to = assigneeIds(t).concat(leaderIds(db, true)).filter(function (id) { var u = db.find('users', id); return u && canSeeTask(db, u, t); });
+      notifyIds(db, env, now, to, '', 'escalation', t, '🚨 Emergency not resolved: ' + t.code + ' ' + t.title,
+        'Overdue by ' + hrs + ' h (target was ' + fmtIST(t.due_at) + '). Now: ' + t.status + ', ' + num(t.progress) + '%. Responsible: ' + namesOf(db, assigneeIds(t)) +
+        '. Open the app now and update the progress, mark it complete, put it on hold with the reason, or respond. This reminder repeats every 12 hours until it is closed.', true);
+      t.esc_at = now; db.touch('tasks');
+      logUpdate(db, env, now, SYSTEM, t, 'escalated', '', '', '12-hour emergency reminder sent (overdue ' + hrs + ' h)');
+      n++;
+    });
+    db.commit();
+    return n;
+  }
+
+  /* ---------- performance monitoring notice ---------- */
+  var POLICY_VER = '1';
+  function ackPolicy(db, me, now) { me.policy_ack = POLICY_VER + '|' + now; db.touch('users'); }
+
+  /* ---------- trial pay & incentive matrix (Owner only) ---------- */
+  var PAY_SCHEMES = { increment: 'Monthly salary with increment / decrement', fixed_bonus: 'Fixed salary + performance bonus', profit_share: 'Partner profit share' };
+  function roundTo(x, step) { return Math.round(x / step) * step; }
+  /** The matrix: how one month's score changes pay. */
+  function payBand(p, score, done) {
+    var b = { delta: 0, bonus: 0, share: '', band: '' }, step = num(p.step) || 500;
+    if (p.scheme === 'increment') {
+      if (score == null) { b.delta = step; b.band = 'Default increment (no score data yet)'; }
+      else if (score >= 85) { b.delta = step; b.bonus = step; b.band = 'Outstanding: increment + one-time star bonus'; }
+      else if (score >= 60) { b.delta = step; b.band = 'Good: regular increment'; }
+      else if (score >= 45) { b.delta = 0; b.band = 'Needs improvement: increment on hold'; }
+      else { b.delta = -step; b.band = 'Insufficient: salary reduced'; }
+    } else if (p.scheme === 'fixed_bonus') {
+      var mn = num(p.bonus_min) || 500, mx = num(p.bonus_max) || 1000, mid = roundTo((mn + mx) / 2, 50);
+      if (score == null) { b.band = 'No score data: no bonus'; }
+      else if (score >= 85) { b.bonus = mx; b.band = 'Outstanding: full bonus'; }
+      else if (score >= 75) { b.bonus = mid; b.band = 'Very good: mid bonus'; }
+      else if (score >= 60) { b.bonus = mn; b.band = 'Good: base bonus'; }
+      else { b.band = 'Below 60: no bonus'; }
+      if (b.bonus > mn && done < 3) { b.bonus = mn; b.band += ' (capped: fewer than 3 tasks completed)'; }
+    } else if (p.scheme === 'profit_share') {
+      var lo = num(p.share_min) || 40, hi = num(p.share_max) || 50, r = hi - lo;
+      if (score == null) { b.share = lo; b.band = 'No performance data: minimum share'; }
+      else if (score >= 80) { b.share = hi; b.band = 'Excellent: full share'; }
+      else if (score >= 70) { b.share = lo + r * 0.75; b.band = 'Very good'; }
+      else if (score >= 60) { b.share = lo + r * 0.5; b.band = 'Good'; }
+      else if (score >= 50) { b.share = lo + r * 0.25; b.band = 'Fair'; }
+      else { b.share = lo; b.band = 'Low performance / resolutions: minimum share'; }
+    }
+    return b;
+  }
+  function monthKeyOf(now, off) { return monthRange(now, off).key; }
+  function monthsBetween(k1, k2) { return (+k2.slice(0, 4) - +k1.slice(0, 4)) * 12 + (+k2.slice(5, 7) - +k1.slice(5, 7)); }
+  function payroll(db, me, now) {
+    if (!isTop(me)) fail('Only the Owner can see pay');
+    var curKey = monthKeyOf(now, 0), locked = db.all('payroll'), sc = {};
+    var attRows = db.all('attendance'), repRows = db.all('reports'), ciRows = db.all('checkins');
+    var scoreOf = function (u, key) {
+      var off = monthsBetween(curKey, key), id = u.id + '|' + key;
+      if (!(id in sc)) sc[id] = scoreFor(db, u, monthRange(now, off), now, attRows, repRows, ciRows);
+      return sc[id];
+    };
+    var lockedRow = function (uid, key) { return locked.filter(function (x) { return x.user_id === uid && x.month === key; })[0]; };
+    var rowFor = function (p, key) {
+      var u = db.find('users', p.user_id); if (!u) return null;
+      var lr = lockedRow(u.id, key), sr = scoreOf(u, key), b = payBand(p, sr.score, sr.n.done), out = { user_id: u.id, name: u.name, scheme: p.scheme, month: key, score: sr.score, done: sr.n.done, band: b.band, bonus: b.bonus, share: b.share, delta: b.delta, locked: !!lr };
+      if (p.scheme === 'increment') {
+        var bm = s(p.base_month) || curKey, base = num(p.base), lb = lockedRow(u.id, bm), prev = lb && s(lb.amount) !== '' ? num(lb.amount) : base, k = bm;
+        if (monthsBetween(bm, key) <= 0) { out.amount = base; out.prev = ''; out.band = 'Base salary (' + bm + ')'; out.delta = 0; out.bonus = 0; }
+        else {
+          for (var i = 1; i <= monthsBetween(bm, key) && i <= 36; i++) {
+            k = monthKeyOf(new Date(Date.UTC(+bm.slice(0, 4), +bm.slice(5, 7) - 1 + i, 15)).toISOString(), 0);
+            var lk = lockedRow(u.id, k), amt;
+            if (lk && k !== key) amt = num(lk.amount);
+            else { var s2 = scoreOf(u, k), b2 = payBand(p, s2.score, s2.n.done); amt = Math.max(base - 3 * (num(p.step) || 500), prev + b2.delta); }
+            if (k === key) { out.prev = prev; out.amount = lr ? num(lr.amount) : amt; }
+            prev = amt;
+          }
+        }
+      } else if (p.scheme === 'fixed_bonus') { out.amount = num(p.base); }
+      else { out.amount = ''; out.profit = lr ? lr.profit : ''; }
+      if (lr) { if (s(lr.amount) !== '') out.amount = num(lr.amount); out.bonus = num(lr.bonus); out.share = lr.share === '' ? out.share : num(lr.share); out.lockedAt = lr.locked_at; out.lockedScore = lr.score; }
+      return out;
+    };
+    var plans = db.all('payplans').filter(function (p) { var u = db.find('users', p.user_id); return u && bool(u.active) && !isTop(u) && !isVisitor(u); });
+    return {
+      plans: plans.map(function (p) { var c = {}; TABLES.payplans.forEach(function (k) { c[k] = p[k] == null ? '' : p[k]; }); return c; }),
+      months: [0, -1].map(function (off) { var key = monthKeyOf(now, off); return { key: key, label: monthRange(now, off).label, rows: plans.map(function (p) { return rowFor(p, key); }).filter(Boolean) }; }),
+      history: locked.slice().sort(function (x, y) { return x.month < y.month ? 1 : -1; }).slice(0, 120),
+      schemes: PAY_SCHEMES
+    };
+  }
+  function savePayPlan(db, me, d, now) {
+    if (!isTop(me)) fail('Only the Owner can change pay');
+    var u = db.find('users', s(d.user_id)); if (!u || isVisitor(u) || isTop(u)) fail('Choose a team member');
+    if (!PAY_SCHEMES[s(d.scheme)]) fail('Choose a pay scheme');
+    if (s(d.base_month) && !/^\d{4}-\d{2}$/.test(s(d.base_month))) fail('Base month must look like 2026-11');
+    var p = db.find('payplans', u.id, 'user_id'), v = { scheme: s(d.scheme), base: num(d.base) || '', step: num(d.step) || '', base_month: s(d.base_month), bonus_min: num(d.bonus_min) || '', bonus_max: num(d.bonus_max) || '',
+      share_min: num(d.share_min) || '', share_max: num(d.share_max) || '', note: s(d.note).slice(0, 200), updated_at: now };
+    if (v.scheme !== 'profit_share' && !(num(v.base) > 0)) fail('Enter the salary amount');
+    if (v.scheme === 'profit_share' && !(num(v.share_max) > 0 && num(v.share_min) > 0 && num(v.share_min) <= num(v.share_max))) fail('Enter the profit share range (min and max %)');
+    if (p) { for (var k in v) p[k] = v[k]; db.touch('payplans'); }
+    else { v.user_id = u.id; db.insert('payplans', v); }
+  }
+  function lockPayroll(db, me, d, env, now) {
+    if (!isTop(me)) fail('Only the Owner can lock pay');
+    var key = s(d.month), pay = payroll(db, me, now), m = pay.months.filter(function (x) { return x.key === key; })[0];
+    if (!m) fail('Only this month or last month can be locked');
+    var profits = d.profits || {};
+    m.rows.forEach(function (r) {
+      var row = db.all('payroll').filter(function (x) { return x.user_id === r.user_id && x.month === key; })[0];
+      var v = { scheme: r.scheme, score: r.score == null ? '' : r.score, amount: r.amount === '' ? '' : r.amount, bonus: r.bonus || 0, share: r.share === '' ? '' : r.share,
+        profit: r.scheme === 'profit_share' ? (num(profits[r.user_id]) || '') : '', note: r.band, locked_by: me.id, locked_at: now };
+      if (row) { for (var k in v) row[k] = v[k]; db.touch('payroll'); }
+      else { v.id = env.uid(); v.month = key; v.user_id = r.user_id; db.insert('payroll', v); }
+    });
   }
 
   /* ---------- e-mail: queued notifications and the daily digest (sent by the backend adapter) ---------- */
@@ -1439,12 +1680,16 @@ var Core = (function () {
     var s0 = db.all('sessions').length, vcut = addMs(now, -30 * 864e5);
     db.remove('sessions', function (x) { return x.expires_at < now && (!x.visitor_name || x.created_at < vcut); });
     out.prunedSessions = s0 - db.all('sessions').length;
+    var cutY = istDate(addMs(now, -400 * 864e5));
+    db.remove('checkins', function (x) { return x.date < cutY; });
+    db.remove('allocations', function (x) { return x.date < cutY; });
     db.commit();
     return out;
   }
 
   return { TABLES: TABLES, ROLES: ROLES, STATUSES: STATUSES, OPEN: OPEN, PRIORITIES: PRIORITIES, CATEGORIES: CATEGORIES,
-    handle: handle, setup: setup, resetPasswords: resetPasswords, prepareEmails: prepareEmails, markEmailed: markEmailed, prepareDigests: prepareDigests, maintenance: maintenance, sha256: sha256, hashPassword: hashPassword };
+    handle: handle, setup: setup, resetPasswords: resetPasswords, prepareEmails: prepareEmails, markEmailed: markEmailed, prepareDigests: prepareDigests, maintenance: maintenance,
+    prepareMorning: prepareMorning, escalateEmergencies: escalateEmergencies, payBand: payBand, CHECKIN_ST: CHECKIN_ST, DAY_ST: DAY_ST, SCORE_W: SCORE_W, sha256: sha256, hashPassword: hashPassword };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = Core;
