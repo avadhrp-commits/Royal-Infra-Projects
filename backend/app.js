@@ -17,7 +17,7 @@
   var ui = {
     tasks: { q: '', project: '', who: '', sub: '', status: 'open', priority: '', overdue: false },
     seq: { project: '', order: null, reason: '', tab: 'plan' },
-    reports: { who: '', project: '', from: '', to: '' },
+    reports: { tab: 'auto', autoDate: '', who: '', project: '', from: '', to: '' },
     perf: { range: 'month' },
     work: { who: '', calStart: 0 },
     summary: { period: 'today', from: '', to: '', data: null, key: '' },
@@ -194,7 +194,7 @@
     try { Object.keys(localStorage).filter(function (k) { return k.indexOf('rip_demo_img_') === 0; }).forEach(function (k) { localStorage.removeItem(k); }); } catch (e) { }
   }
   function demoSeed() {
-    if (lsGet('rip_demo_version') === '9') return;
+    if (lsGet('rip_demo_version') === '10') return;
     demoReset();
     var env = demoEnv();
     Core.setup(env.store, [
@@ -257,17 +257,15 @@
     var ts = call('state', {}, A).state.tasks, tid = function (re) { return ts.filter(function (x) { return re.test(x.title); })[0].id; };
     var tEx = tid(/Excavation/), tStr = tid(/stringing/), tEar = tid(/Earthing pit/), tTr = tid(/procurement/);
     var al = function (dd, t, k, r, q, note) { call('saveAllocation', { date: todayStr(dd), task_id: t, kind: k, ref_id: r, qty: q || 1, note: note || '' }, H); };
-    al(0, tEx, 'supervisor', 'mp'); al(0, tTr, 'supervisor', 'mp'); al(0, tEar, 'supervisor', 'mp'); al(0, tStr, 'supervisor', 'mp', 1, 'evening check');
-    al(0, tStr, 'supervisor', 'hp'); al(1, tEx, 'supervisor', 'mp'); al(1, tEar, 'supervisor', 'ss'); al(2, tStr, 'supervisor', 'hp');
     al(0, tEx, 'machine', rid('JCB 3DX')); al(0, tTr, 'machine', rid('JCB 3DX'), 1, 'after 3 pm'); al(1, tEx, 'machine', rid('JCB 3DX'));
     al(0, tStr, 'machine', rid('Hydra crane 14T')); al(2, tEar, 'machine', rid('Tractor + auger'));
     al(0, tStr, 'crew', rid('Line gang A'), 8); al(0, tEx, 'crew', rid('Civil labour'), 6); al(1, tEx, 'crew', rid('Civil labour'), 12); al(1, tStr, 'crew', rid('Line gang A'), 4);
-    al(0, tEx, 'sub', subId);
-    call('saveCheckin', { general: { status: 'arrived', note: 'Team of 8 reached site at 8:30', eta: '' }, items: [{ task_id: tEx, status: 'working', note: 'F7–F9 today', eta: '6 PM' }, { task_id: tEar, status: 'planned', note: 'Pits 4-6 after lunch' }] }, M);
-    call('saveCheckin', { general: { status: 'waiting', note: 'UGVCL staff will come for shutdown', eta: '2 PM' }, items: [{ task_id: tStr, status: 'waiting', note: 'Stringing after shutdown', eta: '2 PM' }] }, H);
+    call('saveAllocation', { date: todayStr(2), repeat_to: todayStr(6), task_id: tStr, kind: 'crew', ref_id: rid('Line gang A'), qty: 6 }, H);
+    call('saveCheckin', { general: { status: 'normal,arrived,material', note: 'Team of 8 reached site at 8:30', eta: '' }, items: [{ task_id: tEx, status: 'arrived,working', note: 'F7–F9 today', eta: '6 PM' }, { task_id: tEar, status: 'planned', note: 'Pits 4-6 after lunch' }] }, M);
+    call('saveCheckin', { general: { status: 'normal,waiting', note: 'UGVCL staff will come for shutdown', eta: '2 PM' }, items: [{ task_id: tStr, status: 'material,waiting', note: 'Stringing after shutdown', eta: '2 PM' }] }, H);
     call('ackPolicy', {}, H);
     lsSet('rip_demo_sessions', '[]');
-    lsSet('rip_demo_version', '9');
+    lsSet('rip_demo_version', '10');
   }
   var READ_ONLY = ['state', 'counts', 'history', 'getImages', 'summary', 'siteHistory', 'exportTasks', 'ping'];
   function netCall(action, data, retries) {
@@ -437,30 +435,38 @@
   }
 
   /* ================= shell ================= */
+  // Grouped and trimmed per role so nobody sees pages they do not need (v1.5)
   var NAV = [
-    { id: 'dashboard', label: 'Dashboard', ic: '▦', who: 'all' },
-    { id: 'mywork', label: 'My Work', ic: '◷', who: 'staff' },
-    { id: 'today', label: 'Today\'s Plan', ic: '☀', who: 'team' },
-    { id: 'notifications', label: 'Notifications', ic: '🔔', who: 'staff' },
-    { id: 'tasks', label: 'Tasks', ic: '☰', who: 'all' },
-    { id: 'emergency', label: 'Emergency', ic: '⚠', who: 'all' },
-    { id: 'sequence', label: 'Sequence Plan', ic: '⇅', who: 'all' },
-    { id: 'eta', label: 'Live Completion', ic: '⏱', who: 'all' },
-    { id: 'resources', label: 'Resource Planner', ic: '▤', who: 'sched' },
-    { id: 'readings', label: 'Readings', ic: '⌖', who: 'team' },
-    { id: 'subs', label: 'Sub-contractors', ic: '⚒', who: 'team' },
-    { id: 'approvals', label: 'Approvals', ic: '✓', who: 'staff' },
-    { id: 'reports', label: 'Daily Reports', ic: '✎', who: 'team' },
-    { id: 'attendance', label: 'Attendance', ic: '✓', who: 'team' },
-    { id: 'training', label: 'Training', ic: '🎓', who: 'team' },
-    { id: 'broadcast', label: 'WhatsApp', ic: '✆', who: 'plan' },
-    { id: 'performance', label: 'Performance', ic: '◔', who: 'team' },
-    { id: 'pay', label: 'Pay & Incentives', ic: '₹', who: 'owner' },
-    { id: 'summary', label: 'Print Summary', ic: '⎙', who: 'owner' },
-    { id: 'access', label: 'Visitor Access', ic: '⚿', who: 'owner' },
-    { id: 'admin', label: 'Admin', ic: '⚙', who: 'owner' }
+    { id: 'dashboard', label: 'Dashboard', ic: '▦', who: 'all', grp: 'Daily' },
+    { id: 'today', label: 'Today\'s Plan', ic: '☀', who: 'team', grp: 'Daily' },
+    { id: 'mywork', label: 'My Work', ic: '◷', who: 'staff', grp: 'Daily' },
+    { id: 'tasks', label: 'Tasks', ic: '☰', who: 'all', grp: 'Daily' },
+    { id: 'emergency', label: 'Emergency', ic: '⚠', who: 'all', grp: 'Daily' },
+    { id: 'reports', label: 'Daily Reports', ic: '✎', who: 'team', grp: 'Daily' },
+    { id: 'notifications', label: 'Notifications', ic: '🔔', who: 'staff', grp: 'Daily' },
+    { id: 'resources', label: 'Resource Planner', ic: '▤', who: 'sched', grp: 'Planning' },
+    { id: 'approvals', label: 'Approvals', ic: '✓', who: 'staff', grp: 'Planning', onlyIf: 'approvals' },
+    { id: 'sequence', label: 'Sequence Plan', ic: '⇅', who: 'all', grp: 'Planning', adv: true },
+    { id: 'eta', label: 'Live Completion', ic: '⏱', who: 'all', grp: 'Planning', adv: true },
+    { id: 'readings', label: 'Readings', ic: '⌖', who: 'team', grp: 'Records' },
+    { id: 'subs', label: 'Sub-contractors', ic: '⚒', who: 'team', grp: 'Records' },
+    { id: 'attendance', label: 'Attendance', ic: '✓', who: 'team', grp: 'Records' },
+    { id: 'performance', label: 'Performance', ic: '◔', who: 'team', grp: 'Records' },
+    { id: 'training', label: 'Training', ic: '🎓', who: 'team', grp: 'Records' },
+    { id: 'broadcast', label: 'WhatsApp', ic: '✆', who: 'plan', grp: 'Owner & admin' },
+    { id: 'pay', label: 'Pay & Incentives', ic: '₹', who: 'owner', grp: 'Owner & admin' },
+    { id: 'summary', label: 'Print Summary', ic: '⎙', who: 'owner', grp: 'Owner & admin' },
+    { id: 'access', label: 'Visitor Access', ic: '⚿', who: 'owner', grp: 'Owner & admin' },
+    { id: 'admin', label: 'Admin', ic: '⚙', who: 'owner', grp: 'Owner & admin' }
   ];
-  function navAllowed(n) { return n.who === 'all' || (n.who === 'staff' && !isVisitor()) || (n.who === 'team' && (!isVisitor() || isMonitor())) || (n.who === 'plan' && canPlan()) || (n.who === 'sched' && (canSchedule() || isMonitor())) || (n.who === 'owner' && isTop()); }
+  function navAllowed(n) {
+    var ok = n.who === 'all' || (n.who === 'staff' && !isVisitor()) || (n.who === 'team' && (!isVisitor() || isMonitor())) || (n.who === 'plan' && canPlan()) || (n.who === 'sched' && (canSchedule() || isMonitor())) || (n.who === 'owner' && isTop());
+    if (!ok || !S) return ok;
+    var site = role() === 'executor';   // site staff: only what they use every day
+    if (n.adv && site) return false;
+    if (n.onlyIf === 'approvals' && site) return pendingFor().length > 0 || (S.requests || []).some(function (q) { return q.status === 'pending' && q.requested_by === me().id; }) || (location.hash || '').indexOf('#approvals') === 0;
+    return true;
+  }
   function route() {
     var h = (location.hash || '#dashboard').slice(1).split('?')[0];
     var n = NAV.filter(function (x) { return x.id === h; })[0];
@@ -477,9 +483,9 @@
     return '';
   }
   function bottomNav(cur) {
-    var ids = isMonitor() ? ['dashboard', 'tasks', 'emergency', 'performance'] : isVisitor() ? ['dashboard', 'tasks', 'emergency', 'sequence'] : ['dashboard', 'mywork', 'tasks', 'notifications'];
+    var ids = isMonitor() ? ['dashboard', 'tasks', 'emergency', 'performance'] : isVisitor() ? ['dashboard', 'tasks', 'emergency', 'sequence'] : isTop() ? ['dashboard', 'mywork', 'tasks', 'notifications'] : ['dashboard', 'today', 'mywork', 'tasks'];
     var items = ids.map(function (id) { return NAV.filter(function (n) { return n.id === id && navAllowed(n); })[0]; }).filter(Boolean);
-    var label = { dashboard: 'Home', mywork: 'My Work', tasks: 'Tasks', notifications: 'Alerts', emergency: 'Emergency', sequence: 'Sequence', performance: 'Ranking' };
+    var label = { dashboard: 'Home', today: 'Today', mywork: 'My Work', tasks: 'Tasks', notifications: 'Alerts', emergency: 'Emergency', sequence: 'Sequence', performance: 'Ranking' };
     var other = NAV.filter(function (n) { return navAllowed(n) && ids.indexOf(n.id) < 0; });
     var otherCount = other.reduce(function (s0, n) { return s0 + (Number(navCount(n.id)) || 0); }, 0);
     return '<nav class="bnav" aria-label="Main">' + items.map(function (n) {
@@ -491,9 +497,9 @@
     var items = NAV.filter(navAllowed);
     openModal({
       title: 'All pages', foot: false, noFocus: true,
-      body: '<div class="more-list">' + items.map(function (n) {
-        var c = navCount(n.id);
-        return '<a href="#' + n.id + '" class="' + (n.id === cur ? 'on' : '') + '"><span class="ic">' + n.ic + '</span>' + n.label + (c ? '<span class="count red">' + c + '</span>' : '') + '</a>';
+      body: '<div class="more-list">' + items.map(function (n, i) {
+        var c = navCount(n.id), gh = !i || items[i - 1].grp !== n.grp ? '<div class="more-grp">' + esc(n.grp) + '</div>' : '';
+        return gh + '<a href="#' + n.id + '" class="' + (n.id === cur ? 'on' : '') + '"><span class="ic">' + n.ic + '</span>' + n.label + (c ? '<span class="count red">' + c + '</span>' : '') + '</a>';
       }).join('') + '</div><div class="row" style="margin-top:14px">' + (isVisitor() ? '' : '<button type="button" class="btn" data-mpw>Change password</button>') + '<button type="button" class="btn ghost-danger" data-mlo>Log out</button></div>',
       onOpen: function (m) {
         $$('.more-list a', m.el).forEach(function (l) { l.onclick = function () { m.close(); }; });
@@ -541,8 +547,9 @@
     var od = mine.filter(isOverdue).length;
     var pend = pendingFor().length, myPend = (S.requests || []).filter(function (q) { return q.status === 'pending' && q.requested_by === me().id; }).length;
     var vis = pendingVisitors().length;
+    var lastGrp = '';
     return '<nav class="nav">' + NAV.filter(navAllowed).map(function (n) {
-      var c = '';
+      var c = '', gh = n.grp !== lastGrp ? '<div class="nav-grp">' + esc(n.grp) + '</div>' : ''; lastGrp = n.grp;
       if (n.id === 'emergency' && emg) c = '<span class="count red">' + emg + '</span>';
       if (n.id === 'tasks') c = '<span class="count' + (od ? ' red' : '') + '">' + (od ? od + ' overdue' : mine.length) + '</span>';
       if (n.id === 'approvals' && (pend || myPend)) c = '<span class="count' + (pend ? ' red' : '') + '">' + (pend || myPend) + '</span>';
@@ -551,7 +558,7 @@
       if (n.id === 'mywork') { var pc = S.tasks.filter(needConfirm).length; if (pc) c = '<span class="count red">' + pc + ' to confirm</span>'; }
       if (n.id === 'today' && needsMorning()) c = '<span class="count red">update</span>';
       if (n.id === 'readings' && isTop()) { var ur = (S.readings || []).filter(function (x) { return !x.recorded; }).length; if (ur) c = '<span class="count">' + ur + ' new</span>'; }
-      return '<a href="#' + n.id + '" class="' + (n.id === cur ? 'on' : '') + '"><span class="ic">' + n.ic + '</span>' + n.label + c + '</a>';
+      return gh + '<a href="#' + n.id + '" class="' + (n.id === cur ? 'on' : '') + '"><span class="ic">' + n.ic + '</span>' + n.label + c + '</a>';
     }).join('') + '</nav>';
   }
   function render() {
@@ -1238,7 +1245,63 @@
   }
 
   /* ================= daily reports ================= */
+  /* ================= automatic daily report (built by the server from task activity) ================= */
+  function repTabs(cur) {
+    return '<div class="seg-tabs no-print"><button type="button" data-rtab="auto" class="' + (cur === 'auto' ? 'on' : '') + '">🤖 Automatic daily report</button><button type="button" data-rtab="manual" class="' + (cur === 'manual' ? 'on' : '') + '">✍ Submitted site reports</button></div>';
+  }
+  function bindRepTabs(v) { $$('[data-rtab]', v).forEach(function (b) { b.onclick = function () { ui.reports.tab = b.getAttribute('data-rtab'); render(); }; }); }
+  function autoRepText(r) {
+    var L = ['📋 *Daily report – ' + uname(r.user_id) + '*', fmtD(r.date) + (r.live ? ' (so far)' : '')];
+    var sec = function (t, txt) { if (txt) { L.push('', t); txt.split('\n').forEach(function (x) { L.push('• ' + x); }); } };
+    sec('🚨 Emergency', r.emergency); sec('📋 Activities', r.activities); sec('⏳ Open work without an update', r.pending); sec('☀ Morning update', r.morning); sec('🚜 Machines, crews & readings', r.resources);
+    L.push('', appUrl());
+    return L.join('\n');
+  }
+  function viewAutoReports(v) {
+    var today = istToday(), f = ui.reports, d = f.autoDate || today, team = seeTeam() || isPlanner();
+    var dates = []; for (var i = 0; i < 14; i++) { var dd = addDays(today, -i); dates.push({ v: dd, l: (i === 0 ? 'Today (live) · ' : i === 1 ? 'Yesterday · ' : '') + fmtD(dd) }); }
+    var list = (S.dayreports || []).filter(function (r) { return r.date === d && (!f.who || r.user_id === f.who); })
+      .sort(function (a, b) { return uname(a.user_id) < uname(b.user_id) ? -1 : 1; });
+    var h = '<div class="page-head"><div><h2>Daily Reports</h2><div class="sub">Prepared automatically from what happened on the tasks: assignments, starts, progress updates, completions, emergencies, morning update, machines and readings. Today\'s report updates live; each day is saved automatically at night.</div></div><div class="spacer"></div>' +
+      '<button class="btn no-print" onclick="window.print()">⎙ Print</button></div>' + repTabs('auto');
+    h += '<div class="card card-pad no-print" style="margin-bottom:12px"><div class="row"><select id="arDate" style="width:auto">' + opts(dates, d) + '</select>' +
+      (team ? '<select id="arWho" style="width:auto">' + opts(staff().filter(function (u) { return u.role !== 'owner' || isTop(); }).map(function (u) { return { v: u.id, l: u.name }; }), f.who, 'All officers') + '</select>' : '') + '</div></div>';
+    if (team) {
+      var ppl = staff().filter(function (u) { return u.role !== 'owner'; });
+      h += '<div class="card card-pad" style="margin-bottom:12px"><div class="chips">' + ppl.map(function (u) {
+        var r = list.filter(function (x) { return x.user_id === u.id; })[0], st = r ? parseJsonSafe(r.stats) : null;
+        return '<span class="chip ' + (r && (st.events || r.morning) ? 'ok' : 'no') + '">' + esc(u.name) + (r ? ' · ' + (st.events || 0) + ' update' + (st.events === 1 ? '' : 's') + (st.emg ? ' · 🚨' + st.emg : '') : ' · no activity') + '</span>';
+      }).join('') + '</div></div>';
+    }
+    var sec = function (title, txt, cls) { return txt ? '<div class="dr-sec">' + title + '</div>' + txt.split('\n').map(function (x) { return '<div class="dr-line ' + (cls || '') + '">' + esc(x) + '</div>'; }).join('') : ''; };
+    h += list.length ? list.map(function (r) {
+      var st = parseJsonSafe(r.stats), mine = r.user_id === me().id;
+      return '<div class="card card-pad" style="margin-bottom:12px"><div class="row"><b>' + esc(uname(r.user_id)) + '</b><span class="muted">· ' + esc(fmtD(r.date)) + '</span>' +
+        (r.live ? '<span class="chip">● live – updates as work is posted</span>' : '<span class="chip ok">✓ saved automatically</span>') +
+        '<span class="small muted">' + (st.events || 0) + ' updates · ' + (st.done || 0) + ' completed' + (st.open ? ' · ' + st.open + ' without update' : '') + '</span><span class="spacer"></span>' +
+        '<button type="button" class="btn sm green no-print" data-arwa="' + esc(r.id) + '">✆ WhatsApp</button>' + (mine && !isVisitor() ? '<button type="button" class="btn sm no-print" data-arfill="' + esc(r.id) + '">✍ Site report from this</button>' : '') + '</div>' +
+        sec('🚨 Emergency', r.emergency, 'emg') + sec('📋 Activities', r.activities) + sec('⏳ Open work without an update', r.pending, 'pend') + sec('☀ Morning update', r.morning) + sec('🚜 Machines, crews & readings', r.resources) + '</div>';
+    }).join('') : '<div class="card"><div class="empty">No activity recorded for ' + esc(fmtD(d)) + (f.who ? ' for ' + esc(uname(f.who)) : '') + '. Every task update, start, completion and morning update appears here automatically.</div></div>';
+    v.innerHTML = h;
+    bindRepTabs(v);
+    $('#arDate').onchange = function () { ui.reports.autoDate = this.value; viewAutoReports(v); };
+    if ($('#arWho')) $('#arWho').onchange = function () { ui.reports.who = this.value; viewAutoReports(v); };
+    var byId = function (id) { return (S.dayreports || []).filter(function (x) { return x.id === id; })[0]; };
+    $$('[data-arwa]', v).forEach(function (b) { b.onclick = function () { var r = byId(b.getAttribute('data-arwa')); if (r) window.open('https://wa.me/?text=' + encodeURIComponent(autoRepText(r)), '_blank', 'noopener'); }; });
+    $$('[data-arfill]', v).forEach(function (b) {
+      b.onclick = function () {
+        var r = byId(b.getAttribute('data-arfill')); if (!r) return;
+        var have = S.reports.filter(function (x) { return x.user_id === me().id && x.date === r.date; })[0];
+        if (have) { toast('You already submitted a report for ' + fmtD(r.date) + ' – opening it'); return reportForm(have); }
+        reportForm({ date: r.date, emg_notes: r.emergency, work_done: [r.activities, r.pending ? 'Pending: ' + r.pending.replace(/\n/g, '; ') : ''].filter(Boolean).join('\n'), manpower: r.resources.replace(/\n/g, '; ') });
+      };
+    });
+    $$('[data-task]', v).forEach(function (el) { el.onclick = function () { openTask(el.getAttribute('data-task')); }; });
+  }
+  function parseJsonSafe(x) { try { return JSON.parse(x || '{}') || {}; } catch (e) { return {}; } }
+
   function viewReports(v) {
+    if ((ui.reports.tab || 'auto') === 'auto' && !isVisitor()) return viewAutoReports(v);
     var plan = canPlan(), team = seeTeam(), f = ui.reports;
     var list = S.reports.filter(function (r) {
       if (f.who && r.user_id !== f.who) return false;
@@ -1248,7 +1311,7 @@
       return true;
     }).sort(function (a, b) { return a.date < b.date ? 1 : a.date > b.date ? -1 : (a.created_at < b.created_at ? 1 : -1); });
     var h = '<div class="page-head"><div><h2>Daily Site Reports</h2><div class="sub">One report per site per day: work done, manpower, material, hindrances and next-day plan.</div></div><div class="spacer"></div>' +
-      (plan ? '<button class="btn" id="csvRep">⇩ Export CSV</button>' : '') + (isVisitor() ? '' : '<button class="btn primary" data-report-new>+ Submit report</button>') + '</div>';
+      (plan ? '<button class="btn" id="csvRep">⇩ Export CSV</button>' : '') + (isVisitor() ? '' : '<button class="btn primary" data-report-new>+ Submit report</button>') + '</div>' + (isVisitor() ? '' : repTabs('manual'));
     if (team) {
       var today = todayStr();
       h += '<div class="card card-pad" style="margin-bottom:16px"><div class="row" style="margin-bottom:8px"><b>Today\'s reporting status</b><span class="small muted">' + esc(fmtD(today)) + '</span></div><div class="chips">' +
@@ -1275,9 +1338,10 @@
     }).join('') : '<div class="empty">No reports found.</div>';
     h += '</div>';
     v.innerHTML = h;
-    var upd = function () { ui.reports = { who: $('#rw') ? $('#rw').value : '', project: $('#rp').value, from: $('#rf').value, to: $('#rt').value }; viewReports(v); };
+    bindRepTabs(v);
+    var upd = function () { ui.reports = { tab: 'manual', autoDate: ui.reports.autoDate, who: $('#rw') ? $('#rw').value : '', project: $('#rp').value, from: $('#rf').value, to: $('#rt').value }; viewReports(v); };
     ['#rw', '#rp', '#rf', '#rt'].forEach(function (s) { if ($(s)) $(s).onchange = upd; });
-    $('#rclr').onclick = function () { ui.reports = { who: '', project: '', from: '', to: '' }; viewReports(v); };
+    $('#rclr').onclick = function () { ui.reports = { tab: 'manual', who: '', project: '', from: '', to: '' }; viewReports(v); };
     if ($('#csvRep')) $('#csvRep').onclick = function () { exportReports(list); };
     $$('[data-redit]', v).forEach(function (b) { b.onclick = function () { reportForm(S.reports.filter(function (r) { return r.id === b.getAttribute('data-redit'); })[0]); }; });
     $$('[data-rdel]', v).forEach(function (b) {
@@ -1289,7 +1353,7 @@
     bindCommon(v);
   }
   function reportForm(r) {
-    var isNew = !r; r = r || {};
+    var isNew = !r || !r.id; r = r || {};
     var myOpen = S.tasks.filter(function (t) { return isMineT(t, me().id) && isOpen(t); });
     var defProject = r.project_id || (myOpen[0] || {}).project_id || (activeProjects()[0] || {}).id;
     openModal({
@@ -1581,7 +1645,7 @@
 
   /* ================= CSV ================= */
   function csv(name, rows) {
-    var text = '﻿' + rows.map(function (r) { return r.map(function (c) { c = c == null ? '' : String(c); return /[",\n]/.test(c) ? '"' + c.replace(/"/g, '""') + '"' : c; }).join(','); }).join('\r\n');
+    var text = '﻿' + rows.map(function (r) { return r.map(function (c) { c = c == null ? '' : String(c); if (/^[=+\-@\t\r]/.test(c) && !/^-?\d+(\.\d+)?$/.test(c)) c = "'" + c; return /[",\n]/.test(c) ? '"' + c.replace(/"/g, '""') + '"' : c; }).join(','); }).join('\r\n');
     var a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
     a.download = name; document.body.appendChild(a); a.click();
@@ -2234,7 +2298,7 @@
   function timeIST(iso) { if (!iso) return ''; var d = new Date(Date.parse(iso) + 330 * 60000), h = d.getUTCHours(), ap = h >= 12 ? 'pm' : 'am'; h = h % 12 || 12; return h + ':' + p2(d.getUTCMinutes()) + ap; }
 
   /* ================= v1.4 shared helpers ================= */
-  var CHECKIN_ST = { working: ['🔨', 'Working on this today'], arrived: ['👷', 'Team arrived'], waiting: ['⏳', 'Waiting for others'], planned: ['🗓', 'Later today'], done_today: ['🏁', 'Will finish today'], not_today: ['⏸', 'Not today'] };
+  var CHECKIN_ST = { working: ['🔨', 'Working on this today'], arrived: ['👷', 'Team arrived'], material: ['📦', 'Material arrived'], waiting: ['⏳', 'Waiting for others'], planned: ['🗓', 'Later today'], done_today: ['🏁', 'Will finish today'], not_today: ['⏸', 'Not today'] };
   var DAY_ST = { normal: ['✅', 'Normal working day'], arrived: ['👷', 'Team arrived on site'], material: ['📦', 'Material arrived'], waiting: ['⏳', 'Waiting for UGVCL / client / others'], weather: ['🌧', 'Stopped – weather'], off: ['⛔', 'Site closed today'] };
   var ALLOC_KIND = { supervisor: ['🧑‍💼', 'Supervisors', 'Supervisor'], machine: ['🚜', 'Machines', 'Machine'], crew: ['👷', 'Manpower', 'Manpower crew'], sub: ['⚒', 'Sub-contractors', 'Sub-contractor'] };
   var DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -2253,7 +2317,7 @@
     if (kind === 'sub') return subname(ref) || '—';
     var r = (S.resources || []).filter(function (x) { return x.id === ref; })[0]; return r ? r.name : '—';
   }
-  function stTag(map, k) { var x = map[k]; return x ? '<span class="st-tag ' + esc(k) + '">' + x[0] + ' ' + esc(x[1]) + '</span>' : ''; }
+  function stTag(map, k) { return String(k || '').split(',').map(function (k1) { var x = map[k1]; return x ? '<span class="st-tag ' + esc(k1) + '">' + x[0] + ' ' + esc(x[1]) + '</span>' : ''; }).join(' '); }
   function timeOf(iso) { return iso ? timeIST(iso) : ''; }
 
   /* ================= monitoring notice (every officer accepts once) ================= */
@@ -2280,48 +2344,59 @@
     if (needsMorning()) h += '<div class="card card-pad attn" style="margin-bottom:16px"><div class="row"><b>☀ Your morning update is pending</b><span class="small muted">Tell the team what you are working on today, who has arrived and what you are waiting for. It counts in your monthly score.</span><span class="spacer"></span><a class="btn sm gold" href="#today">Share now</a></div></div>';
     if (seeTeam() || isPlanner()) {
       var ppl = staff().filter(function (u) { return u.role !== 'owner'; }), done = ppl.filter(function (u) { return ciOf(u.id, d).length; });
-      var waiting = (S.checkins || []).filter(function (c) { return c.date === d && c.status === 'waiting'; }).length;
+      var waiting = (S.checkins || []).filter(function (c) { return c.date === d && hasSt(c.status, 'waiting'); }).length;
       if (ppl.length && dowOf(d) !== 0) h += '<div class="card card-pad" style="margin-bottom:16px"><div class="row"><b>☀ Morning updates today</b><span class="chip ' + (done.length === ppl.length ? 'ok' : 'no') + '">' + done.length + ' of ' + ppl.length + ' received</span>' +
         (waiting ? '<span class="st-tag waiting">⏳ ' + waiting + ' waiting for others</span>' : '') + '<span class="spacer"></span><a class="btn sm" href="#today">Open Today\'s Plan</a></div></div>';
     }
     return h;
   }
+  function stList(v) { return Array.isArray(v) ? v : String(v || '').split(',').filter(Boolean); }
+  function hasSt(v, k) { return stList(v).indexOf(k) >= 0; }
+  var CI_EXCL = { day: 'off', task: 'not_today' };
   function ciDraft(d) {
     var key = me().id + '|' + d;
-    if (ui.today.draftKey !== key || !ui.today.draft) {
-      var rows = ciOf(me().id, d), g = rows.filter(function (x) { return !x.task_id; })[0] || {}, items = {};
-      rows.forEach(function (x) { if (x.task_id) items[x.task_id] = { status: x.status, note: x.note || '', eta: x.eta || '' }; });
-      ui.today.draft = { general: { status: g.status || '', note: g.note || '', eta: g.eta || '' }, items: items };
-      ui.today.draftKey = key;
-    }
+    if (ui.today.draftKey !== key || !ui.today.draft) { ui.today.draft = { general: { status: [], note: '', eta: '' }, items: {} }; ui.today.draftKey = key; }
     return ui.today.draft;
   }
+  function ciOpts(map, grp, cur) {
+    return '<div class="ci-opts" data-g="' + esc(grp) + '">' + Object.keys(map).map(function (k) { return '<button type="button" data-v="' + k + '" aria-pressed="' + (cur.indexOf(k) >= 0) + '" class="' + (cur.indexOf(k) >= 0 ? 'on' : '') + '">' + map[k][0] + ' ' + esc(map[k][1]) + '</button>'; }).join('') + '</div>';
+  }
+  function sentMorningHtml(rows) {
+    var g = rows.filter(function (x) { return !x.task_id; })[0], items = rows.filter(function (x) { return x.task_id; });
+    return (g ? '<div class="mb-item">' + stTag(DAY_ST, g.status) + (g.note ? ' ' + esc(g.note) : '') + (g.eta ? ' <b>· by ' + esc(g.eta) + '</b>' : '') + '</div>' : '') +
+      items.map(function (x) { var t = task(x.task_id); return '<div class="mb-item" data-task="' + esc(x.task_id) + '" style="cursor:pointer"><span class="code">' + esc(t ? t.code : '') + '</span> ' + esc(t ? t.title : '') + '<div>' + stTag(CHECKIN_ST, x.status) + (x.note ? ' ' + esc(x.note) : '') + (x.eta ? ' <b>· by ' + esc(x.eta) + '</b>' : '') + '</div></div>'; }).join('');
+  }
   function myMorningHtml(d) {
-    var dr = ciDraft(d), list = todayTasks(me().id), sent = ciOf(me().id, d), last = sent.reduce(function (m0, x) { return x.at > m0 ? x.at : m0; }, '');
-    var opt = function (map, grp, cur) { return '<div class="ci-opts" data-g="' + esc(grp) + '">' + Object.keys(map).map(function (k) { return '<button type="button" data-v="' + k + '" class="' + (cur === k ? 'on' : '') + '">' + map[k][0] + ' ' + esc(map[k][1]) + '</button>'; }).join('') + '</div>'; };
-    var h = '<div class="card card-pad" style="margin-bottom:16px"><div class="row"><h3 style="margin:0">My morning update</h3>' +
-      (sent.length ? '<span class="chip ok">✓ Sent ' + esc(timeOf(last)) + ' – you can update it any time</span>' : '<span class="chip no">Not sent yet</span>') + '</div>' +
-      '<div class="small muted" style="margin:4px 0 10px">Choose what fits, add a short note and the expected time (e.g. "UGVCL staff by 2 PM"). The team sees it live; it also counts in your monthly score.</div>' +
-      '<div class="section-t" style="margin-top:4px">Site status today</div>' + opt(DAY_ST, '', dr.general.status) +
+    var sent = ciOf(me().id, d);
+    if (sent.length) {
+      var at = sent.reduce(function (m0, x) { return !m0 || x.at < m0 ? x.at : m0; }, '');
+      return '<div class="card card-pad" style="margin-bottom:16px"><div class="row"><h3 style="margin:0">My morning update</h3><span class="chip ok">🔒 Shared ' + esc(timeOf(at)) + '</span><span class="spacer"></span><button type="button" class="btn sm green" id="ciWa">✆ Share on WhatsApp</button></div>' +
+        '<div class="small muted" style="margin:4px 0 8px">A shared morning update is locked. Report anything that changes later as a task update – it goes into today\'s automatic daily report.</div>' + sentMorningHtml(sent) + '</div>';
+    }
+    var dr = ciDraft(d), list = todayTasks(me().id);
+    var h = '<div class="card card-pad" style="margin-bottom:16px"><div class="row"><h3 style="margin:0">My morning update</h3><span class="chip no">Not sent yet</span></div>' +
+      '<div class="small muted" style="margin:4px 0 10px">Tap <b>all</b> that apply (e.g. Normal working day + Material arrived), add a short note and by when. Once sent it is locked for the day.</div>' +
+      '<div class="section-t" style="margin-top:4px">Site status today</div>' + ciOpts(DAY_ST, '', dr.general.status) +
       '<div class="ci-in"><input type="text" data-cin="" maxlength="300" placeholder="Note – e.g. team of 8 arrived, cement truck expected" value="' + esc(dr.general.note) + '"><input type="text" data-cie="" maxlength="30" placeholder="By when – e.g. 2 PM" value="' + esc(dr.general.eta) + '"></div>' +
       '<div class="section-t">My tasks on today\'s plan (' + list.length + ')</div>';
     h += list.length ? list.map(function (t) {
-      var it = dr.items[t.id] || {}, emg = t.priority === 'Emergency';
+      var it = dr.items[t.id] || { status: [] }, emg = t.priority === 'Emergency';
       return '<div class="ci-task' + (emg ? ' emg' : '') + '"><div><span class="code">' + esc(t.code) + '</span> <b>' + esc(t.title) + '</b>' + (emg ? ' <span class="b b-od">Emergency</span>' : '') +
         '<div class="small muted">' + esc(pname(t.project_id)) + (t.due_at ? ' · target ' + esc(fmtDT(t.due_at)) : '') + ' · ' + esc(t.status) + ', ' + t.progress + '%</div></div>' +
-        opt(CHECKIN_ST, t.id, it.status) +
+        ciOpts(CHECKIN_ST, t.id, it.status) +
         '<div class="ci-in"><input type="text" data-cin="' + esc(t.id) + '" maxlength="300" placeholder="Today we plan to…" value="' + esc(it.note || '') + '"><input type="text" data-cie="' + esc(t.id) + '" maxlength="30" placeholder="By when" value="' + esc(it.eta || '') + '"></div></div>';
     }).join('') : '<div class="empty" style="padding:12px">No open task on your plan today. Use the site status and note above to tell the team what you are doing.</div>';
-    h += '<div class="row" style="margin-top:12px"><button type="button" class="btn primary" id="ciSave">☀ ' + (sent.length ? 'Update' : 'Send') + ' morning update</button><button type="button" class="btn green" id="ciWa">✆ Share on WhatsApp</button></div></div>';
+    h += '<div class="row" style="margin-top:12px"><button type="button" class="btn primary" id="ciSave">☀ Send morning update</button><button type="button" class="btn green" id="ciWa">✆ Share on WhatsApp</button></div></div>';
     return h;
   }
   function morningWaText(d) {
-    var dr = ciDraft(d), L = ['☀ *Morning update – ' + me().name + '*', fmtD(d)];
-    var g = dr.general;
-    if (g.status || g.note) L.push('Site: ' + (DAY_ST[g.status] ? DAY_ST[g.status][0] + ' ' + DAY_ST[g.status][1] : '') + (g.note ? ' – ' + g.note : '') + (g.eta ? ' (by ' + g.eta + ')' : ''));
-    Object.keys(dr.items).forEach(function (id) {
-      var it = dr.items[id], t = task(id); if (!t || !it.status) return;
-      L.push('• ' + t.code + ' ' + t.title + ': ' + CHECKIN_ST[it.status][1] + (it.note ? ' – ' + it.note : '') + (it.eta ? ' (by ' + it.eta + ')' : ''));
+    var sent = ciOf(me().id, d), L = ['☀ *Morning update – ' + me().name + '*', fmtD(d)];
+    var names = function (map, v) { return stList(v).map(function (k) { return map[k] ? map[k][0] + ' ' + map[k][1] : ''; }).join(', '); };
+    var rows = sent.length ? sent : (function () { var dr = ciDraft(d), r = [{ task_id: '', status: dr.general.status, note: dr.general.note, eta: dr.general.eta }]; Object.keys(dr.items).forEach(function (id) { var it = dr.items[id]; r.push({ task_id: id, status: it.status, note: it.note, eta: it.eta }); }); return r; })();
+    rows.forEach(function (x) {
+      if (!x.task_id) { if (stList(x.status).length || x.note) L.push('Site: ' + names(DAY_ST, x.status) + (x.note ? ' – ' + x.note : '') + (x.eta ? ' (by ' + x.eta + ')' : '')); return; }
+      var t = task(x.task_id); if (!t || !stList(x.status).length) return;
+      L.push('• ' + t.code + ' ' + t.title + ': ' + names(CHECKIN_ST, x.status) + (x.note ? ' – ' + x.note : '') + (x.eta ? ' (by ' + x.eta + ')' : ''));
     });
     L.push('', appUrl());
     return L.join('\n');
@@ -2330,28 +2405,25 @@
     var ppl = staff().filter(function (u) { return u.role !== 'owner' || ciOf(u.id, d).length; });
     var sent = ppl.filter(function (u) { return ciOf(u.id, d).length; });
     var dayRows = (S.checkins || []).filter(function (c) { return c.date === d; });
+    var cnt = function (k) { return dayRows.filter(function (c) { return hasSt(c.status, k); }).length; };
     var kp = function (val, label, cls) { return '<div class="card kpi ' + (cls || '') + '" style="cursor:default"><div class="v">' + val + '</div><div class="l">' + label + '</div></div>'; };
     var h = '<div class="kpis k4">' + kp(sent.length + '/' + ppl.length, 'Updates received', sent.length < ppl.length ? 'amber' : 'green') +
-      kp(dayRows.filter(function (c) { return c.status === 'arrived'; }).length, 'Team arrived', '') + kp(dayRows.filter(function (c) { return c.status === 'waiting'; }).length, 'Waiting for others', 'amber') +
-      kp(dayRows.filter(function (c) { return c.status === 'working' || c.status === 'done_today'; }).length, 'Tasks being worked on', 'green') + '</div>';
+      kp(cnt('arrived') + cnt('material'), 'Team / material arrived', '') + kp(cnt('waiting'), 'Waiting for others', 'amber') +
+      kp(dayRows.filter(function (c) { return c.task_id && (hasSt(c.status, 'working') || hasSt(c.status, 'done_today')); }).length, 'Tasks being worked on', 'green') + '</div>';
     h += '<div class="mb-grid">' + ppl.map(function (u) {
-      var rows = ciOf(u.id, d), g = rows.filter(function (x) { return !x.task_id; })[0], items = rows.filter(function (x) { return x.task_id; });
-      var last = rows.reduce(function (m0, x) { return x.at > m0 ? x.at : m0; }, '');
-      var sup = (S.allocations || []).filter(function (x) { return x.date === d && x.kind === 'supervisor' && x.ref_id === u.id; });
-      return '<div class="card mb-card ' + (rows.length ? 'done' : 'none') + '"><div class="row"><b>' + esc(u.name) + '</b><span class="spacer"></span>' + (rows.length ? '<span class="chip ok">✓ ' + esc(timeOf(last)) + '</span>' : '<span class="chip no">✗ No update yet</span>') + '</div>' +
-        (g ? '<div class="mb-item">' + stTag(DAY_ST, g.status) + (g.note ? ' ' + esc(g.note) : '') + (g.eta ? ' <b>· by ' + esc(g.eta) + '</b>' : '') + '</div>' : '') +
-        items.map(function (x) { var t = task(x.task_id); return '<div class="mb-item" data-task="' + esc(x.task_id) + '" style="cursor:pointer"><span class="code">' + esc(t ? t.code : '') + '</span> ' + esc(t ? t.title : '') + '<div>' + stTag(CHECKIN_ST, x.status) + (x.note ? ' ' + esc(x.note) : '') + (x.eta ? ' <b>· by ' + esc(x.eta) + '</b>' : '') + '</div></div>'; }).join('') +
-        (sup.length ? '<div class="mb-item small muted">🧑‍💼 Supervising (plan): ' + sup.map(function (x) { var t = task(x.task_id); return esc(t ? t.code : ''); }).join(', ') + '</div>' : '') +
+      var rows = ciOf(u.id, d), first = rows.reduce(function (m0, x) { return !m0 || x.at < m0 ? x.at : m0; }, '');
+      return '<div class="card mb-card ' + (rows.length ? 'done' : 'none') + '"><div class="row"><b>' + esc(u.name) + '</b><span class="spacer"></span>' + (rows.length ? '<span class="chip ok">✓ ' + esc(timeOf(first)) + '</span>' : '<span class="chip no">✗ No update yet</span>') + '</div>' +
+        sentMorningHtml(rows) +
         (!rows.length && d === istToday() && u.phone ? '<div class="mb-item"><a class="btn sm" target="_blank" rel="noopener" href="https://wa.me/' + esc(waNum(u.phone)) + '?text=' + encodeURIComponent('Good morning ' + u.name.split(' ')[0] + ', please share your morning update on Today\'s Plan: ' + appUrl() + '#today') + '">✆ Remind</a></div>' : '') +
         '</div>';
     }).join('') + '</div>';
     return h;
   }
   function dayResourcesHtml(d) {
-    var al = (S.allocations || []).filter(function (x) { return x.date === d && x.kind !== 'supervisor'; });
+    var al = (S.allocations || []).filter(function (x) { return x.date === d && (x.kind === 'machine' || x.kind === 'crew'); });
     if (!al.length) return '';
     var by = {}; al.forEach(function (x) { var k = x.kind + '|' + x.ref_id; (by[k] = by[k] || []).push(x); });
-    return '<div class="card" style="margin-top:16px"><div class="card-head"><h3>🚜 Machines, crews &amp; sub-contractors planned</h3>' + (canSchedule() || isMonitor() ? '<a class="btn sm" href="#resources">Resource Planner</a>' : '') + '</div>' +
+    return '<div class="card" style="margin-top:16px"><div class="card-head"><h3>🚜 Machines &amp; crews planned</h3>' + (canSchedule() || isMonitor() ? '<a class="btn sm" href="#resources">Resource Planner</a>' : '') + '</div>' +
       Object.keys(by).map(function (k) {
         var xs = by[k], kind = xs[0].kind;
         return '<div class="li"><div class="grow"><b>' + ALLOC_KIND[kind][0] + ' ' + esc(resName(kind, xs[0].ref_id)) + '</b><div class="small muted">' + xs.map(function (x) { var t = task(x.task_id); return esc(t ? t.code + ' ' + t.title : '') + (x.qty > 1 ? ' ×' + x.qty : '') + (x.note ? ' (' + esc(x.note) + ')' : ''); }).join(' · ') + '</div></div></div>';
@@ -2368,104 +2440,205 @@
     h += dayResourcesHtml(d);
     v.innerHTML = h;
     if ($('#tdDate')) $('#tdDate').onchange = function () { ui.today.date = this.value; viewToday(v); };
+    if ($('#ciWa')) $('#ciWa').onclick = function () { window.open('https://wa.me/?text=' + encodeURIComponent(morningWaText(d)), '_blank', 'noopener'); };
     if ($('#ciSave')) {
       var dr = ciDraft(d);
       $$('.ci-opts', v).forEach(function (g) {
-        var grp = g.getAttribute('data-g');
+        var grp = g.getAttribute('data-g'), excl = grp ? CI_EXCL.task : CI_EXCL.day;
         $$('button', g).forEach(function (b) {
           b.onclick = function () {
-            var val = b.getAttribute('data-v'), tgt = grp ? (dr.items[grp] = dr.items[grp] || { status: '', note: '', eta: '' }) : dr.general;
-            tgt.status = tgt.status === val ? '' : val;
-            $$('button', g).forEach(function (x) { x.classList.toggle('on', x.getAttribute('data-v') === tgt.status); });
+            var val = b.getAttribute('data-v'), tgt = grp ? (dr.items[grp] = dr.items[grp] || { status: [], note: '', eta: '' }) : dr.general;
+            var cur = tgt.status.slice(), at = cur.indexOf(val);
+            if (at >= 0) cur.splice(at, 1);
+            else if (val === excl) cur = [val];
+            else { cur = cur.filter(function (x) { return x !== excl; }); cur.push(val); }
+            tgt.status = cur;
+            $$('button', g).forEach(function (x) { var on = cur.indexOf(x.getAttribute('data-v')) >= 0; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); });
           };
         });
       });
       $$('[data-cin],[data-cie]', v).forEach(function (inp) {
         inp.oninput = function () {
           var grp = inp.getAttribute('data-cin') != null ? inp.getAttribute('data-cin') : inp.getAttribute('data-cie'), field = inp.hasAttribute('data-cin') ? 'note' : 'eta';
-          var tgt = grp ? (dr.items[grp] = dr.items[grp] || { status: '', note: '', eta: '' }) : dr.general; tgt[field] = inp.value;
+          var tgt = grp ? (dr.items[grp] = dr.items[grp] || { status: [], note: '', eta: '' }) : dr.general; tgt[field] = inp.value;
         };
       });
       $('#ciSave').onclick = function () {
         var items = [], bad = '';
-        Object.keys(dr.items).forEach(function (id) { var it = dr.items[id], t = task(id); if (!t) return; if (it.status) items.push({ task_id: id, status: it.status, note: it.note, eta: it.eta }); else if (it.note.trim() || it.eta.trim()) bad = bad || t.code; });
-        if (bad) return toast('Choose a status for ' + bad + ' (tap one of the buttons)', true);
-        if (!items.length && !dr.general.status && !dr.general.note.trim()) return toast('Choose the site status or a status for at least one task', true);
+        Object.keys(dr.items).forEach(function (id) { var it = dr.items[id], t = task(id); if (!t) return; if (it.status.length) items.push({ task_id: id, status: it.status.join(','), note: it.note, eta: it.eta }); else if (it.note.trim() || it.eta.trim()) bad = bad || t.code; });
+        if (bad) return toast('Choose a status for ' + bad + ' (tap one or more buttons)', true);
+        if (!items.length && !dr.general.status.length && !dr.general.note.trim()) return toast('Choose the site status or a status for at least one task', true);
+        if (!confirm('Send your morning update now? Once shared it is locked and cannot be changed for today.')) return;
         var btn = this; btn.disabled = true;
-        api('saveCheckin', { date: d, general: dr.general, items: items }).then(function () { toast('Morning update sent – thank you'); ui.today.draft = null; render(); })
-          .catch(function (e) { btn.disabled = false; toast(e.message, true); });
+        api('saveCheckin', { date: d, general: { status: dr.general.status.join(','), note: dr.general.note, eta: dr.general.eta }, items: items })
+          .then(function () { toast('Morning update shared – thank you'); ui.today.draft = null; render(); })
+          .catch(function (e) { btn.disabled = false; toast(e.message, true); if (/locked/.test(e.message)) { ui.today.draft = null; quietRefresh(); } });
       };
-      $('#ciWa').onclick = function () { window.open('https://wa.me/?text=' + encodeURIComponent(morningWaText(d)), '_blank', 'noopener'); };
     }
     bindCommon(v);
   }
 
-  /* ================= Resource Planner: supervisors, machines, manpower, sub-contractors ================= */
+  /* ================= Resource Planner: supervisors & sub-contractors come from the tasks; machines & crews are booked per day ================= */
+  function istOf(iso) { return iso ? new Date(Date.parse(iso) + 330 * 60000).toISOString().slice(0, 10) : ''; }
+  /** The days a task occupies its officers and sub-contractor: planned start (or assignment) to target; open late work runs to today. */
+  function taskSpan(t) {
+    if (isWaiting(t) || t.status === 'Cancelled') return null;
+    var from = istOf(t.planned_start || t.assigned_at || t.created_at), to = t.due_at ? istOf(t.due_at) : from, today = istToday();
+    if (!from) return null;
+    if (isOpen(t)) { if (to < today) to = today; } else if (t.completed_at) to = istOf(t.completed_at);
+    if (to < from) to = from;
+    return { from: from, to: to };
+  }
+  var PL = null;   // derived bookings of the week on screen
+  function derivedAl(days) {
+    var out = [], a = days[0], b = days[days.length - 1];
+    S.tasks.forEach(function (t) {
+      var sp = taskSpan(t); if (!sp || sp.to < a || sp.from > b) return;
+      days.forEach(function (d) {
+        if (d < sp.from || d > sp.to || (dowOf(d) === 0 && d !== sp.from)) return;
+        var base = { task_id: t.id, date: d, qty: 1, v: true, done: !isOpen(t) };
+        asgIds(t).forEach(function (u) { out.push(Object.assign({ id: 'v|supervisor|' + t.id + '|' + u + '|' + d, kind: 'supervisor', ref_id: u }, base)); });
+        if (t.subcontractor_id) out.push(Object.assign({ id: 'v|sub|' + t.id + '|' + t.subcontractor_id + '|' + d, kind: 'sub', ref_id: t.subcontractor_id }, base));
+      });
+    });
+    return out;
+  }
   function resRows(kind) {
     if (kind === 'supervisor') return staff().filter(function (u) { return u.role !== 'owner' || isTop(); }).map(function (u) { return { id: u.id, name: u.name, cap: 3, unit: 'tasks', sub: roleName(u.role).split(' ·')[0] }; });
     if (kind === 'sub') return approvedSubs().map(function (x) { return { id: x.id, name: x.name, cap: 2, unit: 'tasks', sub: x.trade || '' }; });
     return (S.resources || []).filter(function (r) { return r.kind === kind && r.active; }).map(function (r) { return { id: r.id, name: r.name, cap: r.capacity || 1, unit: kind === 'crew' ? (r.unit || 'men') : (r.capacity > 1 ? 'units' : 'unit'), sub: '' }; });
   }
+  function bookings(kind) { return kind === 'supervisor' || kind === 'sub' ? (PL ? PL.al : []) : (S.allocations || []); }
   function allocLoad(kind, ref, date) {
-    return (S.allocations || []).filter(function (x) { return x.kind === kind && x.ref_id === ref && x.date === date; })
+    return bookings(kind).filter(function (x) { return x.kind === kind && x.ref_id === ref && x.date === date && !x.done; })
       .reduce(function (n, x) { return n + (kind === 'machine' || kind === 'crew' ? (x.qty || 1) : 1); }, 0);
   }
   function capOf(kind, ref) { var r = resRows(kind).filter(function (x) { return x.id === ref; })[0]; return r ? r.cap : 1; }
   function loadCls(load, cap, sun) { return sun && !load ? 'sun' : !load ? 'L-idle' : load > cap ? 'L-over' : load <= cap / 2 && cap > 1 ? 'L-low' : 'L-ok'; }
   function planTasks(proj, days) {
     var inWeek = {}; (S.allocations || []).forEach(function (x) { if (x.date >= days[0] && x.date <= days[6]) inWeek[x.task_id] = 1; });
-    return sortTasks(S.tasks.filter(function (t) { return (!proj || t.project_id === proj) && (isOpen(t) || inWeek[t.id]); }));
+    return sortTasks(S.tasks.filter(function (t) {
+      if (proj && t.project_id !== proj) return false;
+      var sp = taskSpan(t);
+      return inWeek[t.id] || (isOpen(t) && (!sp || (sp.from <= days[6] && sp.to >= days[0]))) || (sp && !isOpen(t) && sp.to >= days[0] && sp.to <= days[6]);
+    }));
+  }
+  function shiftIso(iso, n) { return iso ? new Date(Date.parse(iso) + n * 864e5).toISOString() : ''; }
+  function taskPayload(t) {
+    return { id: t.id, title: t.title, description: t.description, project_id: t.project_id, category: t.category, priority: t.priority, assignees: asgIds(t).slice(),
+      subcontractor_id: t.subcontractor_id || '', depends_on: t.depends_on || '', planned_start: t.planned_start || '', due_at: t.due_at || '', difficulty: t.difficulty || 3, start_rule: t.start_rule || '', dur_h: t.dur_h || '' };
+  }
+  /** One change from the planner, applied to the task itself (so it shows the same everywhere). Planner role: goes for approval. */
+  function planChange(t, ch) {
+    if (!t) return;
+    if (!isOpen(t)) return toast(t.code + ' is ' + t.status.toLowerCase() + ' – it cannot be re-planned', true);
+    var p = taskPayload(t), lines = [];
+    if (ch.addOfficer || ch.toOfficer) {
+      var ids = p.assignees.filter(function (i) { return i !== ch.fromOfficer; }), nu = ch.toOfficer || ch.addOfficer;
+      if (ids.indexOf(nu) < 0) ids.push(nu);
+      if (ch.toOfficer) lines.push('Responsible officer: <b>' + esc(uname(ch.fromOfficer)) + '</b> → <b>' + esc(uname(nu)) + '</b>');
+      else lines.push('Add <b>' + esc(uname(nu)) + '</b> as responsible officer');
+      p.assignees = ids;
+    }
+    if (ch.sub != null) { lines.push('Sub-contractor: <b>' + esc(subname(t.subcontractor_id) || 'none') + '</b> → <b>' + esc(subname(ch.sub) || 'none') + '</b>'); p.subcontractor_id = ch.sub; }
+    if (ch.days) {
+      if (isChained(t)) return toast(t.code + ' starts after another task – move that task instead', true);
+      if (!t.due_at && !t.planned_start) return toast(t.code + ' has no dates yet – open the task to set them', true);
+      if (t.planned_start) p.planned_start = shiftIso(t.planned_start, ch.days);
+      else if (t.status === 'Not Started') p.planned_start = shiftIso(t.assigned_at || t.created_at, ch.days);
+      if (t.due_at) p.due_at = shiftIso(t.due_at, ch.days);
+      lines.push('Dates moved ' + (ch.days > 0 ? 'later' : 'earlier') + ' by <b>' + Math.abs(ch.days) + ' day' + (Math.abs(ch.days) > 1 ? 's' : '') + '</b>' + (p.planned_start ? ' · start ' + esc(fmtDT(p.planned_start)) : '') + (p.due_at ? ' · target ' + esc(fmtDT(p.due_at)) : ''));
+    }
+    if (!lines.length) return;
+    var approval = !canPlan();
+    openModal({
+      title: '▤ Re-plan ' + esc(t.code),
+      body: '<div style="margin-bottom:8px"><b>' + esc(t.title) + '</b><div class="small muted">' + esc(pname(t.project_id)) + '</div></div>' +
+        '<ul class="policy-list" style="margin:0 0 10px">' + lines.map(function (l) { return '<li>' + l + '</li>'; }).join('') + '</ul>' +
+        '<label class="f"><span' + (approval ? ' class="req"' : '') + '>Reason</span><input type="text" name="reason" maxlength="300" placeholder="e.g. Montu shifted to the emergency at Ankleshwar"></label>' +
+        '<div class="small muted">The task itself is changed, so Today\'s Plan, My Tasks, the daily report and the officers\' alerts all show the new plan.' + (approval ? ' As Planner, this goes to the Owner / Manager for approval first.' : '') + '</div>',
+      submit: approval ? 'Send for approval' : 'Save change',
+      onSubmit: function (d) {
+        if (approval && !String(d.reason || '').trim()) throw new Error('Write the reason for this change');
+        p.reason = 'Resource Planner: ' + (String(d.reason || '').trim() || 're-planned');
+        return api('saveTask', p).then(function (r) { toast(r.request ? 'Sent for approval' : 'Re-planned – updated everywhere'); });
+      }
+    });
+  }
+  function giveWorkForm(kind, ref, date) {
+    var list = sortTasks(S.tasks.filter(function (t) { return isOpen(t) && (kind === 'supervisor' ? !isMineT(t, ref) : t.subcontractor_id !== ref); }));
+    openModal({
+      title: (kind === 'supervisor' ? '🧑‍💼 Give work to ' : '⚒ Give work to ') + esc(resName(kind, ref)),
+      body: '<label class="f"><span class="req">Task / activity</span><select name="task_id">' + opts(list.map(function (t) { return { v: t.id, l: t.code + ' ' + t.title + ' · ' + pname(t.project_id) + (kind === 'sub' && t.subcontractor_id ? ' (now ' + subname(t.subcontractor_id) + ')' : '') }; }), '', 'Choose task') + '</select></label>' +
+        '<div class="small muted">' + (kind === 'supervisor' ? esc(resName(kind, ref)) + ' is added as a responsible officer of the task (the others stay). To hand a task over instead, drag its card from one person to another.' : 'The task\'s sub-contractor is set to ' + esc(resName(kind, ref)) + '.') + ' Dates stay as planned on the task' + (date ? ' (you clicked ' + esc(fmtD(date)) + ')' : '') + '.</div>',
+      submit: 'Next',
+      onSubmit: function (d) {
+        var t = task(d.task_id); if (!t) throw new Error('Choose the task');
+        setTimeout(function () { planChange(t, kind === 'supervisor' ? { addOfficer: ref } : { sub: ref }); }, 0);
+      }
+    });
   }
   function viewResources(v) {
     var R = ui.res, edit = canSchedule(), today = istToday();
     if (!R.start) R.start = addDays(today, -1);
     var days = []; for (var i = 0; i < 7; i++) days.push(addDays(R.start, i));
-    var kind = R.kind, byTask = R.by === 'task', rows = resRows(kind);
-    var weekAl = (S.allocations || []).filter(function (x) { return x.date >= days[0] && x.date <= days[6] && (!R.project || (task(x.task_id) || {}).project_id === R.project); });
+    PL = { al: derivedAl(days) };
+    var kind = R.kind, byTask = R.by === 'task', rows = resRows(kind), derived = kind === 'supervisor' || kind === 'sub';
+    var inProj = function (x) { return !R.project || (task(x.task_id) || {}).project_id === R.project; };
+    var weekAl = bookings(kind).filter(function (x) { return x.kind === kind && x.date >= days[0] && x.date <= days[6] && inProj(x); });
+    var resAl = (S.allocations || []).filter(function (x) { return x.date >= days[0] && x.date <= days[6] && inProj(x); });
     var chip = function (x, showRes) {
-      var t = task(x.task_id), over = allocLoad(x.kind, x.ref_id, x.date) > capOf(x.kind, x.ref_id);
+      var t = task(x.task_id), over = !x.done && allocLoad(x.kind, x.ref_id, x.date) > capOf(x.kind, x.ref_id), late = t && isOpen(t) && t.due_at && istOf(t.due_at) < x.date;
       var lbl = showRes ? ALLOC_KIND[x.kind][0] + ' ' + resName(x.kind, x.ref_id) : (t ? t.code + ' ' + t.title : '?');
-      return '<div class="rp-chip' + (t && t.priority === 'Emergency' ? ' emg' : '') + (over && showRes ? ' over' : '') + (edit ? '' : ' ro') + '" data-al="' + esc(x.id) + '" title="' + esc((t ? t.code + ' ' + t.title : '') + ' · ' + resName(x.kind, x.ref_id) + (x.qty > 1 ? ' ×' + x.qty : '') + (x.note ? ' · ' + x.note : '') + (over ? ' · OVERLOADED this day' : '')) + '">' +
+      var drag = edit && (!x.v || (t && isOpen(t)));
+      return '<div class="rp-chip' + (t && t.priority === 'Emergency' ? ' emg' : '') + (x.done ? ' done' : '') + (late ? ' late' : '') + (over && !showRes ? ' over' : '') + (drag ? '' : ' ro') + '" data-al="' + esc(x.id) + '" title="' + esc((t ? t.code + ' ' + t.title + ' · ' + t.status : '') + ' · ' + resName(x.kind, x.ref_id) + (x.qty > 1 ? ' ×' + x.qty : '') + (x.note ? ' · ' + x.note : '') + (late ? ' · past its target' : '') + (over ? ' · OVERLOADED this day' : '')) + '">' +
         esc(lbl) + (x.qty > 1 ? ' <b>×' + x.qty + '</b>' : '') + '</div>';
     };
-    // KPIs for the week (selected type)
     var over = 0, idle = 0, busy = 0;
     rows.forEach(function (r) { days.forEach(function (d) { if (dowOf(d) === 0) return; var l = allocLoad(kind, r.id, d); if (!l) idle++; else if (l > r.cap) over++; else busy++; }); });
-    var openT = planTasks(R.project, days).filter(isOpen), noRes = openT.filter(function (t) { return !isWaiting(t) && !weekAl.some(function (x) { return x.task_id === t.id && x.kind === kind; }); });
+    var openT = planTasks(R.project, days).filter(isOpen);
+    var noRes = kind === 'supervisor' ? [] : kind === 'sub' ? openT.filter(function (t) { return !t.subcontractor_id; })
+      : openT.filter(function (t) { return !isWaiting(t) && !resAl.some(function (x) { return x.task_id === t.id && x.kind === kind; }); });
+    var lateN = openT.filter(isOverdue).length;
     var kp = function (val, label, cls) { return '<div class="card kpi ' + (cls || '') + '" style="cursor:default"><div class="v">' + val + '</div><div class="l">' + label + '</div></div>'; };
-    var h = '<div class="page-head"><div><h2>▤ Resource Planner</h2><div class="sub">Who supervises what, which machine and crew goes where, day by day. ' + (edit ? 'Drag a card to another day or person to switch the load; tap a card to edit.' : 'Read-only view.') + '</div></div><div class="spacer"></div>' +
-      (edit ? '<button class="btn" id="rpRes">⚙ Machines &amp; crews</button><button class="btn primary" id="rpAdd">+ Plan</button>' : '') + '</div>';
+    var h = '<div class="page-head"><div><h2>▤ Resource Planner</h2><div class="sub">' + (derived ? 'Supervisors and sub-contractors are taken live from every task (its officers, sub-contractor, start and target). ' : 'Machines and crews booked day by day. ') +
+      (edit ? (derived ? 'Drag a card to another person to hand the task over, or to another day to move its dates – the task changes everywhere.' : 'Drag a card to another day or machine; tap a card to edit.') : 'Read-only view.') + '</div></div><div class="spacer"></div>' +
+      (edit ? '<button class="btn" id="rpRes">⚙ Machines &amp; crews</button>' + (derived ? '' : '<button class="btn primary" id="rpAdd">+ Book</button>') : '') + '</div>';
     h += '<div class="seg-tabs">' + Object.keys(ALLOC_KIND).map(function (k) { return '<button type="button" data-kind="' + k + '" class="' + (k === kind ? 'on' : '') + '">' + ALLOC_KIND[k][0] + ' ' + ALLOC_KIND[k][1] + '</button>'; }).join('') + '</div>';
     h += '<div class="card card-pad" style="margin-bottom:12px"><div class="row"><button class="btn sm" id="rpPrev">◀</button><b>' + esc(fmtD(days[0])) + ' – ' + esc(fmtD(days[6])) + '</b><button class="btn sm" id="rpNext">▶</button><button class="btn sm" id="rpNow">From today</button>' +
       '<span class="spacer"></span><select id="rpProj" style="width:auto">' + opts(S.projects.map(function (p) { return { v: p.id, l: p.name }; }), R.project, 'All sites') + '</select>' +
-      '<select id="rpBy" style="width:auto">' + opts([{ v: 'resource', l: 'Rows: ' + ALLOC_KIND[kind][1] }, { v: 'task', l: 'Rows: Tasks / activities' }], R.by) + '</select></div></div>';
-    h += '<div class="kpis k4">' + kp(over, 'Overloaded days', over ? 'red' : 'green') + kp(busy, 'Well-loaded days', 'green') + kp(idle, 'Idle days (Mon–Sat)', idle ? 'amber' : '') + kp(noRes.length, 'Open tasks without ' + ALLOC_KIND[kind][2].toLowerCase(), noRes.length ? 'amber' : '') + '</div>';
+      '<select id="rpBy" style="width:auto">' + opts([{ v: 'resource', l: 'Rows: ' + ALLOC_KIND[kind][1] }, { v: 'task', l: 'Rows: Tasks (timeline)' }], R.by) + '</select></div></div>';
+    h += '<div class="kpis k4">' + kp(over, 'Overloaded days', over ? 'red' : 'green') + kp(busy, 'Well-loaded days', 'green') + kp(idle, 'Idle days (Mon–Sat)', idle ? 'amber' : '') +
+      (kind === 'supervisor' ? kp(lateN, 'Open tasks past target', lateN ? 'red' : 'green') : kp(noRes.length, 'Open tasks without ' + ALLOC_KIND[kind][2].toLowerCase(), noRes.length ? 'amber' : '')) + '</div>';
     var head = '<thead><tr><th class="rp-res">' + (byTask ? 'Task / activity' : ALLOC_KIND[kind][2]) + '</th>' + days.map(function (d) { return '<th class="' + (d === today ? 'is-today' : '') + '">' + DOW[dowOf(d)] + ' ' + d.slice(8) + (d === today ? ' · today' : '') + '</th>'; }).join('') + '</tr></thead>';
     var body = '';
     if (!byTask) {
       body = rows.map(function (r) {
         var wk = days.reduce(function (n, d) { return n + allocLoad(kind, r.id, d); }, 0);
         return '<tr><th class="rp-res"><b>' + esc(r.name) + '</b><div class="small muted">' + (r.sub ? esc(r.sub) + ' · ' : '') + 'max ' + r.cap + ' ' + esc(r.unit) + '/day · week ' + wk + '</div></th>' + days.map(function (d) {
-          var list = weekAl.filter(function (x) { return x.kind === kind && x.ref_id === r.id && x.date === d; }), l = allocLoad(kind, r.id, d);
+          var list = weekAl.filter(function (x) { return x.ref_id === r.id && x.date === d; }), l = allocLoad(kind, r.id, d);
           return '<td class="rp-cell ' + loadCls(l, r.cap, dowOf(d) === 0) + '" data-cell data-date="' + d + '" data-ref="' + esc(r.id) + '"><div class="rp-load"><span>' + (l ? l + '/' + r.cap : '') + '</span>' + (l > r.cap ? '<span>⚠ over</span>' : '') + '</div>' +
-            list.map(function (x) { return chip(x, false); }).join('') + (edit ? '<button type="button" class="rp-add" data-add aria-label="Plan">+</button>' : '') + '</td>';
+            list.map(function (x) { return chip(x, false); }).join('') + (edit ? '<button type="button" class="rp-add" data-add aria-label="Add work">+</button>' : '') + '</td>';
         }).join('') + '</tr>';
-      }).join('') || '<tr><td colspan="8" class="empty">' + (kind === 'machine' || kind === 'crew' ? 'No ' + ALLOC_KIND[kind][1].toLowerCase() + ' added yet.' + (edit ? ' Use "⚙ Machines & crews" to add them.' : '') : kind === 'sub' ? 'No approved sub-contractors.' : 'No team members.') + '</td></tr>';
+      }).join('') || '<tr><td colspan="8" class="empty">' + (derived ? (kind === 'sub' ? 'No approved sub-contractors.' : 'No team members.') : 'No ' + ALLOC_KIND[kind][1].toLowerCase() + ' added yet.' + (edit ? ' Use "⚙ Machines & crews" to add them.' : '')) + '</td></tr>';
     } else {
       body = planTasks(R.project, days).map(function (t) {
-        return '<tr><th class="rp-res" data-task="' + esc(t.id) + '" style="cursor:pointer"><span class="code">' + esc(t.code) + '</span> <b>' + esc(t.title) + '</b><div class="small muted">' + esc(anames(t)) + (isOpen(t) ? '' : ' · ' + esc(t.status)) + '</div></th>' + days.map(function (d) {
-          var list = weekAl.filter(function (x) { return x.task_id === t.id && x.date === d; }).sort(function (x, y) { return Object.keys(ALLOC_KIND).indexOf(x.kind) - Object.keys(ALLOC_KIND).indexOf(y.kind); });
-          return '<td class="rp-cell' + (dowOf(d) === 0 && !list.length ? ' sun' : '') + '" data-cell data-date="' + d + '" data-tid="' + esc(t.id) + '">' + list.map(function (x) { return chip(x, true); }).join('') + (edit && isOpen(t) ? '<button type="button" class="rp-add" data-add aria-label="Plan">+</button>' : '') + '</td>';
+        var sp = taskSpan(t), first = true, cls = t.priority === 'Emergency' ? ' emg' : !isOpen(t) ? ' done' : (t.due_at && istOf(t.due_at) < today ? ' late' : '');
+        return '<tr><th class="rp-res" data-task="' + esc(t.id) + '" style="cursor:pointer"><span class="code">' + esc(t.code) + '</span> <b>' + esc(t.title) + '</b><div class="small muted">' + esc(t.status) + ', ' + t.progress + '%' + (t.due_at ? ' · target ' + esc(fmtD(t.due_at)) : isWaiting(t) ? ' · waits for earlier task' : '') + '</div></th>' + days.map(function (d) {
+          var inSpan = sp && d >= sp.from && d <= sp.to, list = resAl.filter(function (x) { return x.task_id === t.id && x.date === d; }).sort(function (x, y) { return Object.keys(ALLOC_KIND).indexOf(x.kind) - Object.keys(ALLOC_KIND).indexOf(y.kind); });
+          var who = '';
+          if (inSpan && first) { first = false; who = '<div class="rp-who">🧑‍💼 ' + esc(anames(t)) + (t.subcontractor_id ? '<br>⚒ ' + esc(subname(t.subcontractor_id)) : '') + '</div>'; }
+          return '<td class="rp-cell' + (inSpan ? ' rp-span' + cls : '') + (dowOf(d) === 0 && !list.length && !inSpan ? ' sun' : '') + '" data-cell data-date="' + d + '" data-tid="' + esc(t.id) + '">' + who + list.map(function (x) { return chip(x, true); }).join('') + (edit && isOpen(t) ? '<button type="button" class="rp-add" data-add aria-label="Book machine or crew">+</button>' : '') + '</td>';
         }).join('') + '</tr>';
-      }).join('') || '<tr><td colspan="8" class="empty">No open tasks.</td></tr>';
+      }).join('') || '<tr><td colspan="8" class="empty">No tasks in this week.</td></tr>';
     }
     h += '<div class="card" style="margin-bottom:12px"><div class="rp-wrap"><table class="rp">' + head + '<tbody>' + body + '</tbody></table></div>' +
-      '<div class="row small muted rp-legend" style="padding:8px 12px;gap:14px"><span><i style="background:#f1f6fe"></i>Under-loaded</span><span><i style="background:#f0f8f3"></i>Well loaded</span><span><i style="background:#fdeeee"></i>Overloaded</span><span><i style="background:#fafbfc"></i>Idle</span>' +
+      '<div class="row small muted rp-legend" style="padding:8px 12px;gap:14px">' + (byTask ? '<span><i style="background:#e8f0fb"></i>Planned span (start → target)</span><span><i style="background:#fdeeee"></i>Emergency / past target</span><span><i style="background:#eef6f0"></i>Done</span>'
+        : '<span><i style="background:#f1f6fe"></i>Under-loaded</span><span><i style="background:#f0f8f3"></i>Well loaded</span><span><i style="background:#fdeeee"></i>Overloaded</span><span><i style="background:#fafbfc"></i>Idle</span>') +
       '<span>Daily capacity: supervisor 3 tasks · sub-contractor 2 tasks · machines &amp; crews as set</span></div></div>';
-    if (edit) {
-      var tray = byTask ? rows.map(function (r) { return '<div class="rp-chip" data-newref="' + esc(r.id) + '">' + ALLOC_KIND[kind][0] + ' ' + esc(r.name) + '</div>'; }).join('')
-        : noRes.map(function (t) { return '<div class="rp-chip' + (t.priority === 'Emergency' ? ' emg' : '') + '" data-newtask="' + esc(t.id) + '" title="' + esc(t.code + ' ' + t.title) + '">' + esc(t.code + ' ' + t.title) + '</div>'; }).join('');
-      h += '<div class="card card-pad"><div class="row" style="margin-bottom:8px"><b>' + (byTask ? 'Drag a ' + ALLOC_KIND[kind][2].toLowerCase() + ' onto a task and day' : 'Open tasks without a ' + ALLOC_KIND[kind][2].toLowerCase() + ' this week – drag onto a ' + ALLOC_KIND[kind][2].toLowerCase() + ' and day') + '</b></div><div class="rp-tray">' + (tray || '<span class="small muted">' + (byTask ? 'Nothing to add.' : 'Every open task has a ' + ALLOC_KIND[kind][2].toLowerCase() + ' this week. 👍') + '</span>') + '</div></div>';
+    if (edit && !byTask && kind !== 'supervisor') {
+      var tray = noRes.map(function (t) { return '<div class="rp-chip' + (t.priority === 'Emergency' ? ' emg' : '') + '" data-newtask="' + esc(t.id) + '" title="' + esc(t.code + ' ' + t.title) + '">' + esc(t.code + ' ' + t.title) + '</div>'; }).join('');
+      h += '<div class="card card-pad"><div class="row" style="margin-bottom:8px"><b>Open tasks without a ' + ALLOC_KIND[kind][2].toLowerCase() + (kind === 'sub' ? '' : ' this week') + ' – drag onto a ' + ALLOC_KIND[kind][2].toLowerCase() + (kind === 'sub' ? '' : ' and day') + '</b></div><div class="rp-tray">' + (tray || '<span class="small muted">Every open task has a ' + ALLOC_KIND[kind][2].toLowerCase() + '. 👍</span>') + '</div></div>';
     }
     v.innerHTML = h;
     $$('[data-kind]', v).forEach(function (b) { b.onclick = function () { R.kind = b.getAttribute('data-kind'); viewResources(v); }; });
@@ -2478,22 +2651,26 @@
     if ($('#rpAdd')) $('#rpAdd').onclick = function () { allocForm(null, { kind: kind, date: today >= days[0] && today <= days[6] ? today : days[0] }); };
     $$('[data-add]', v).forEach(function (b) {
       b.onclick = function (e) {
-        e.stopPropagation(); var c = b.closest('[data-cell]');
-        allocForm(null, { kind: kind, date: c.getAttribute('data-date'), ref_id: c.getAttribute('data-ref') || '', task_id: c.getAttribute('data-tid') || '' });
+        e.stopPropagation(); var c = b.closest('[data-cell]'), ref = c.getAttribute('data-ref');
+        if (derived && ref) return giveWorkForm(kind, ref, c.getAttribute('data-date'));
+        allocForm(null, { kind: derived ? 'machine' : kind, date: c.getAttribute('data-date'), ref_id: derived ? '' : ref || '', task_id: c.getAttribute('data-tid') || '' });
       };
     });
     $$('[data-task]', v).forEach(function (el) { el.onclick = function () { openTask(el.getAttribute('data-task')); }; });
-    bindPlannerDrag(v, kind, byTask);
+    bindPlannerDrag(v, kind);
   }
-  function bindPlannerDrag(v, kind, byTask) {
-    var findAl = function (id) { return (S.allocations || []).filter(function (x) { return x.id === id; })[0]; };
+  function bindPlannerDrag(v, kind) {
+    var findAl = function (id) {
+      if (id.indexOf('v|') === 0) { var p = id.split('|'); return { v: true, kind: p[1], task_id: p[2], ref_id: p[3], date: p[4] }; }
+      return (S.allocations || []).filter(function (x) { return x.id === id; })[0];
+    };
     var clickChip = function (el) {
       var al = el.getAttribute('data-al');
-      if (al) { var x = findAl(al); if (!x) return; if (canSchedule()) allocForm(x); else openTask(x.task_id); }
+      if (al) { var x = findAl(al); if (!x) return; if (!x.v && canSchedule()) allocForm(x); else openTask(x.task_id); }
       else if (el.getAttribute('data-newtask')) openTask(el.getAttribute('data-newtask'));
     };
-    $$('[data-al],[data-newtask],[data-newref]', v).forEach(function (el) {
-      if (!canSchedule()) { el.onclick = function () { clickChip(el); }; return; }
+    $$('[data-al],[data-newtask]', v).forEach(function (el) {
+      if (!canSchedule() || el.classList.contains('ro')) { el.onclick = function () { clickChip(el); }; return; }
       el.addEventListener('pointerdown', function (e) {
         if (e.button) return;
         rpDrag = { el: el, x: e.clientX, y: e.clientY, moved: false, over: null };
@@ -2518,17 +2695,26 @@
         if (!g.moved) return clickChip(el);
         var cell = g.over; if (!cell) return catchUp();
         var date = cell.getAttribute('data-date'), ref = cell.getAttribute('data-ref'), tid = cell.getAttribute('data-tid'), p;
-        var al = el.getAttribute('data-al'), nt = el.getAttribute('data-newtask'), nr = el.getAttribute('data-newref');
+        var al = el.getAttribute('data-al'), nt = el.getAttribute('data-newtask');
         if (al) {
-          var x = findAl(al); if (!x) return;
+          var x = findAl(al); if (!x) return catchUp();
+          if (x.v) {   // a task's own officer / sub-contractor: change the task itself
+            var t = task(x.task_id); if (!t || tid) return catchUp();
+            var ch = {}, days = Math.round((Date.parse(date) - Date.parse(x.date)) / 864e5);
+            if (days) ch.days = days;
+            if (ref && ref !== x.ref_id) { if (x.kind === 'supervisor') { ch.fromOfficer = x.ref_id; ch.toOfficer = ref; } else ch.sub = ref; }
+            catchUp(); if (Object.keys(ch).length) planChange(t, ch);
+            return;
+          }
           var d0 = { id: al, date: date }; if (ref) d0.ref_id = ref; if (tid) d0.task_id = tid;
-          if (x.date === date && (!ref || x.ref_id === ref) && (!tid || x.task_id === tid)) return;
+          if (x.date === date && (!ref || x.ref_id === ref) && (!tid || x.task_id === tid)) return catchUp();
           p = api('saveAllocation', d0).then(function () { toast('Moved to ' + (ref ? resName(x.kind, ref) + ', ' : tid ? (task(tid) || {}).code + ', ' : '') + fmtD(date)); });
-        } else if (nt || nr) {
-          var d1 = { date: date, kind: kind, task_id: nt || tid, ref_id: nr || ref, qty: 1 };
-          if (!d1.task_id || !d1.ref_id) return;
+        } else if (nt) {
+          if (kind === 'sub') { catchUp(); if (ref) planChange(task(nt), { sub: ref }); return; }
+          var d1 = { date: date, kind: kind, task_id: nt, ref_id: ref, qty: 1 };
+          if (!d1.ref_id) return catchUp();
           if (kind === 'crew') { allocForm(null, d1); return; }
-          p = api('saveAllocation', d1).then(function () { toast('Planned: ' + resName(kind, d1.ref_id) + ' → ' + ((task(d1.task_id) || {}).code || '') + ', ' + fmtD(date)); });
+          p = api('saveAllocation', d1).then(function () { toast('Booked: ' + resName(kind, d1.ref_id) + ' → ' + ((task(d1.task_id) || {}).code || '') + ', ' + fmtD(date)); });
         }
         if (p) p.then(function () { render(); }).catch(function (er) { toast(er.message, true); render(); });
       };
@@ -2538,37 +2724,44 @@
   }
   function allocForm(a, preset) {
     var isNew = !a; a = a || preset || {};
-    var kind0 = a.kind || 'supervisor';
+    var kind0 = a.kind === 'crew' ? 'crew' : 'machine';
     var taskOpts = sortTasks(S.tasks.filter(function (t) { return isOpen(t) || t.id === a.task_id; })).map(function (t) { return { v: t.id, l: t.code + ' ' + t.title + ' · ' + pname(t.project_id) }; });
-    var refOpts = function (k) { return resRows(k).map(function (r) { return { v: r.id, l: r.name + (r.sub ? ' · ' + r.sub : '') + ' (max ' + r.cap + ' ' + r.unit + '/day)' }; }); };
+    var refOpts = function (k) { return resRows(k).map(function (r) { return { v: r.id, l: r.name + ' (max ' + r.cap + ' ' + r.unit + '/day)' }; }); };
     openModal({
-      title: isNew ? 'Plan a resource' : 'Edit plan entry',
+      title: isNew ? 'Book a machine or crew' : 'Edit booking',
       body: '<label class="f"><span class="req">Task / activity</span><select name="task_id">' + opts(taskOpts, a.task_id, 'Choose task') + '</select></label>' +
-        '<div class="grid2"><label class="f"><span class="req">Type</span><select name="kind">' + opts(Object.keys(ALLOC_KIND).map(function (k) { return { v: k, l: ALLOC_KIND[k][0] + ' ' + ALLOC_KIND[k][2] }; }), kind0) + '</select></label>' +
-        '<label class="f"><span class="req">Who / which</span><select name="ref_id">' + opts(refOpts(kind0), a.ref_id, 'Choose') + '</select></label></div>' +
-        '<div class="grid2"><label class="f"><span class="req">Date</span><input type="date" name="date" value="' + esc(a.date || istToday()) + '"></label>' +
-        '<label class="f" id="afQty"><span>Quantity (men / units)</span><input type="number" name="qty" min="1" max="999" value="' + esc(a.qty || 1) + '"></label></div>' +
-        '<label class="f"><span>Note</span><input type="text" name="note" maxlength="200" value="' + esc(a.note || '') + '" placeholder="e.g. morning only, after UGVCL shutdown"></label>' +
-        '<div class="small muted" id="afLoad"></div>',
-      foot: (isNew ? '' : '<button type="button" class="btn ghost-danger" data-adel>Remove</button><span class="spacer"></span>') + '<button type="button" class="btn" data-close>Cancel</button><button class="btn primary" type="submit">' + (isNew ? 'Plan' : 'Save') + '</button>',
+        '<div class="grid2"><label class="f"><span class="req">Type</span><select name="kind">' + opts(['machine', 'crew'].map(function (k) { return { v: k, l: ALLOC_KIND[k][0] + ' ' + ALLOC_KIND[k][2] }; }), kind0) + '</select></label>' +
+        '<label class="f"><span class="req">Which</span><select name="ref_id">' + opts(refOpts(kind0), a.ref_id, 'Choose') + '</select></label></div>' +
+        '<div class="grid2"><label class="f"><span class="req">' + (isNew ? 'From date' : 'Date') + '</span><input type="date" name="date" value="' + esc(a.date || istToday()) + '"></label>' +
+        (isNew ? '<label class="f"><span>Every working day until (optional)</span><input type="date" name="repeat_to" value=""></label>' : '<span></span>') + '</div>' +
+        '<div class="grid2"><label class="f" id="afQty"><span>Quantity (men / units)</span><input type="number" name="qty" min="1" max="999" value="' + esc(a.qty || 1) + '"></label>' +
+        '<label class="f"><span>Note</span><input type="text" name="note" maxlength="200" value="' + esc(a.note || '') + '" placeholder="e.g. morning only"></label></div>' +
+        (isNew ? '<div class="small muted" id="afSpan"></div>' : '') + '<div class="small muted" id="afLoad"></div>',
+      foot: (isNew ? '' : '<button type="button" class="btn ghost-danger" data-adel>Remove</button><span class="spacer"></span>') + '<button type="button" class="btn" data-close>Cancel</button><button class="btn primary" type="submit">' + (isNew ? 'Book' : 'Save') + '</button>',
       onOpen: function (m) {
         var f = m.form;
         var showLoad = function () {
-          var k = f.kind.value, r = f.ref_id.value, d = f.date.value; $('#afQty', m.el).classList.toggle('hidden', !(k === 'machine' || k === 'crew'));
+          var k = f.kind.value, r = f.ref_id.value, d = f.date.value;
           if (!r || !d) { $('#afLoad', m.el).textContent = ''; return; }
-          var l = allocLoad(k, r, d) - (!isNew && a.kind === k && a.ref_id === r && a.date === d ? (k === 'machine' || k === 'crew' ? a.qty || 1 : 1) : 0), cap = capOf(k, r);
-          $('#afLoad', m.el).innerHTML = 'Already planned that day: <b>' + l + ' / ' + cap + '</b>' + (l >= cap ? ' <span style="color:var(--red)">– this will overload ' + esc(resName(k, r)) + '</span>' : '');
+          var l = allocLoad(k, r, d) - (!isNew && a.kind === k && a.ref_id === r && a.date === d ? a.qty || 1 : 0), cap = capOf(k, r);
+          $('#afLoad', m.el).innerHTML = 'Already booked that day: <b>' + l + ' / ' + cap + '</b>' + (l >= cap ? ' <span style="color:var(--red)">– this will overload ' + esc(resName(k, r)) + '</span>' : '');
+        };
+        var showSpan = function () {
+          var el = $('#afSpan', m.el); if (!el) return;
+          var t = task(f.task_id.value), s0 = t ? taskSpan(t) : null;
+          el.innerHTML = s0 ? 'Task runs ' + esc(fmtD(s0.from)) + ' → ' + esc(fmtD(s0.to)) + ' · <a href="#" data-fill>book for the whole task</a>' : '';
+          var fl = $('[data-fill]', m.el); if (fl) fl.onclick = function (e) { e.preventDefault(); f.date.value = s0.from < istToday() ? istToday() : s0.from; f.repeat_to.value = s0.to; showLoad(); };
         };
         f.kind.onchange = function () { f.ref_id.innerHTML = opts(refOpts(f.kind.value), '', 'Choose'); showLoad(); };
-        f.ref_id.onchange = showLoad; f.date.onchange = showLoad; showLoad();
+        f.ref_id.onchange = showLoad; f.date.onchange = showLoad; f.task_id.onchange = showSpan; showLoad(); showSpan();
         if ($('[data-adel]', m.el)) $('[data-adel]', m.el).onclick = function () {
-          api('deleteAllocation', { id: a.id }).then(function () { m.close(); toast('Removed from plan'); render(); }).catch(function (e) { m.error(e.message); });
+          api('deleteAllocation', { id: a.id }).then(function () { m.close(); toast('Removed'); render(); }).catch(function (e) { m.error(e.message); });
         };
       },
       onSubmit: function (d) {
-        if (!d.task_id) throw new Error('Choose the task'); if (!d.ref_id) throw new Error('Choose who / which ' + ALLOC_KIND[d.kind][2].toLowerCase());
-        if (!isNew) d.id = a.id;
-        return api('saveAllocation', d).then(function () { toast(isNew ? 'Planned' : 'Plan updated'); });
+        if (!d.task_id) throw new Error('Choose the task'); if (!d.ref_id) throw new Error('Choose which ' + ALLOC_KIND[d.kind][2].toLowerCase());
+        if (!isNew) { d.id = a.id; delete d.repeat_to; } else if (!d.repeat_to) delete d.repeat_to;
+        return api('saveAllocation', d).then(function (r) { toast(isNew ? (r.count != null ? 'Booked for ' + r.count + ' day' + (r.count === 1 ? '' : 's') : 'Booked') : 'Booking updated'); });
       }
     });
   }
@@ -2977,7 +3170,7 @@
       });
     }).catch(function () { }).then(function () { checking = false; });
   }
-  setInterval(checkForChanges, 12000);
+  setInterval(checkForChanges, 8000);
   document.addEventListener('visibilitychange', function () { if (!document.hidden) { checkForChanges(true); catchUp(); } });
   window.addEventListener('focus', function () { checkForChanges(true); });
   window.addEventListener('online', function () { checkForChanges(true); });

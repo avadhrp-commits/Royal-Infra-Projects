@@ -438,6 +438,7 @@ details.tr-card summary { cursor: pointer; font-weight: 700; color: var(--navy);
   .toast { bottom: calc(76px + env(safe-area-inset-bottom)); }
   .savebar { bottom: calc(64px + env(safe-area-inset-bottom)); }
   .more-list a { display: flex; align-items: center; gap: 12px; padding: 13px 6px; border-bottom: 1px solid var(--line); color: var(--ink); text-decoration: none; font-weight: 600; }
+  .more-grp { font-size: 11px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); padding: 14px 6px 4px; }
   .more-list a.on { color: var(--navy); background: var(--gold-soft); }
   .more-list .ic { width: 24px; text-align: center; font-size: 18px; } .more-list .count { margin-left: auto; color: #fff; padding: 1px 8px; border-radius: 10px; font-size: 12px; }
   /* touch-friendly sizes; 16px inputs stop iPhones zooming in */
@@ -580,6 +581,19 @@ details.tr-card summary { cursor: pointer; font-weight: 700; color: var(--navy);
 .rp-chip { font-size: 11.5px; line-height: 1.35; background: #fff; border: 1px solid #d5dae2; border-left: 3px solid var(--blue); border-radius: 5px; padding: 3px 6px; margin-bottom: 3px; cursor: grab; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; touch-action: none; user-select: none; -webkit-user-select: none; }
 .rp-chip:hover { border-color: var(--navy); }
 .rp-chip.emg { border-left-color: var(--red); }
+.rp-chip.done { border-left-color: var(--green); opacity: .65; cursor: pointer; }
+.rp-chip.late { border-left-color: var(--amber); background: #fff8ec; }
+.rp-cell.rp-span { background: #e8f0fb; }
+.rp-cell.rp-span.emg { background: #fdeeee; }
+.rp-cell.rp-span.late { background: #fff3e0; }
+.rp-cell.rp-span.done { background: #eef6f0; }
+.rp-who { font-size: 11px; line-height: 1.35; color: var(--navy); font-weight: 600; margin-bottom: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ci-locked { opacity: .8; }
+.dr-sec { margin: 6px 0 2px; font-size: 12px; font-weight: 800; letter-spacing: .02em; text-transform: uppercase; color: var(--muted); }
+.dr-line { font-size: 13.5px; line-height: 1.45; padding: 3px 0 3px 10px; border-left: 3px solid var(--line); margin: 2px 0; white-space: pre-wrap; }
+.dr-line.emg { border-left-color: var(--red); }
+.dr-line.pend { border-left-color: var(--amber); }
+.nav-grp { font-size: 10.5px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: rgba(255,255,255,.45); padding: 12px 14px 4px; }
 .rp-chip.over { background: #fdeeee; border-color: #f3b4b4; color: var(--red); }
 .rp-chip.ro { cursor: pointer; touch-action: auto; }
 .rp-chip.rp-dragging { opacity: .35; }
