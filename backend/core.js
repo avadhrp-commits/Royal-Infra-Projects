@@ -1410,6 +1410,48 @@ var Core = (function () {
     return n;
   }
 
+  /** People who owe a morning update today (Mon-Sat): active staff except the Owner, minus anyone marked on leave / holiday / absent. */
+  function morningDue(db, today) {
+    if (new Date(today + 'T00:00:00Z').getUTCDay() === 0) return [];
+    var off = {};
+    db.all('attendance').forEach(function (a) { if (a.date === today && ['leave', 'holiday', 'absent'].indexOf(s(a.status)) >= 0) off[a.user_id] = 1; });
+    return db.all('users').filter(function (u) { return bool(u.active) && !isVisitor(u) && role(u) !== 'owner' && !off[u.id]; });
+  }
+  /** About 10 am India time (Mon-Sat), once a day: reminds whoever has not shared the morning update and tells the Owner + Manager who is missing. */
+  function missedMorning(store, env) {
+    var db = makeDb(store), now = nowIso(env), today = istDate(now);
+    var mark = db.find('settings', 'morning_missed', 'key');
+    if (mark && s(mark.value) === today) return 0;   // already sent today
+    var due = morningDue(db, today);
+    if (!due.length) return 0;
+    var sent = {}; db.all('checkins').forEach(function (x) { if (x.date === today) sent[x.user_id] = 1; });
+    var missed = due.filter(function (u) { return !sent[u.id]; });
+    if (mark) { mark.value = today; db.touch('settings'); } else db.insert('settings', { key: 'morning_missed', value: today });
+    var endToday = new Date(istDayStartMs(now) + 864e5).toISOString();
+    var planOf = function (u) {
+      return db.all('tasks').filter(function (t) { return OPEN.indexOf(t.status) >= 0 && isAssignee(t, u.id) && !(s(t.start_rule) === 'after' && !s(t.planned_start)) && (!s(t.planned_start) || t.planned_start < endToday); }).length;
+    };
+    missed.forEach(function (u) {
+      notify(db, env, now, u.id, 'morning', null, '⏰ Your morning update is still missing',
+        'It is past 10 am and your morning update for today is not shared yet. Open the app -> Today\'s Plan and share it now - a missed update lowers your monthly score.', false);
+    });
+    if (missed.length) {
+      leaderIds(db, true).forEach(function (lid) {
+        var list = missed.filter(function (u) { return u.id !== lid; });
+        if (!list.length) return;
+        var nm = list.map(function (u) { return u.name; }).join(', ');
+        notify(db, env, now, lid, 'morning_missed', null, '⏰ Morning update missing: ' + nm,
+          list.length + ' of ' + due.filter(function (u) { return u.id !== lid; }).length + ' have not shared today\'s morning update by 10 am: ' +
+          list.map(function (u) { var n = planOf(u); return u.name + (n ? ' (' + n + ' task' + (n > 1 ? 's' : '') + ' on today\'s plan)' : ''); }).join('; ') +
+          '. They have been reminded. Open Today\'s Plan to call them or press ✆ Remind to send a WhatsApp message.', false);
+      });
+    }
+    var rv = db.find('settings', 'data_rev', 'key');   // open apps pick up the new alerts on their next refresh
+    if (rv) { rv.value = now; db.touch('settings'); }
+    db.commit();
+    return missed.length;
+  }
+
   /* ---------- automatic daily report (built from what actually happened on the tasks) ---------- */
   var EV = { created: 'raised', start: 'started', update: 'update', hold: 'put on hold', complete: 'completed', verify: 'verified', reopen: 'reopened', cancel: 'cancelled', ack: 'confirmed', revised: 'plan revised', clock: 'timer started', request: 'asked for a change' };
   function hhmm(iso) { return fmtIST(iso).slice(-8).trim(); }
@@ -1834,7 +1876,7 @@ var Core = (function () {
 
   return { TABLES: TABLES, ROLES: ROLES, STATUSES: STATUSES, OPEN: OPEN, PRIORITIES: PRIORITIES, CATEGORIES: CATEGORIES,
     handle: handle, setup: setup, resetPasswords: resetPasswords, prepareEmails: prepareEmails, markEmailed: markEmailed, prepareDigests: prepareDigests, maintenance: maintenance,
-    prepareMorning: prepareMorning, escalateEmergencies: escalateEmergencies, buildDayReport: buildDayReport, READ_ACTIONS: READ_ACTIONS, payBand: payBand, CHECKIN_ST: CHECKIN_ST, DAY_ST: DAY_ST, SCORE_W: SCORE_W, sha256: sha256, hashPassword: hashPassword };
+    prepareMorning: prepareMorning, missedMorning: missedMorning, escalateEmergencies: escalateEmergencies, buildDayReport: buildDayReport, READ_ACTIONS: READ_ACTIONS, payBand: payBand, CHECKIN_ST: CHECKIN_ST, DAY_ST: DAY_ST, SCORE_W: SCORE_W, sha256: sha256, hashPassword: hashPassword };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = Core;

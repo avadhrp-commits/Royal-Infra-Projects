@@ -2039,7 +2039,7 @@
 
   /* ================= notifications ================= */
   function unreadCount() { return ((S && S.notifications) || []).filter(function (n) { return !n.read; }).length; }
-  var NOTE_ICON = { assigned: '📋', changed: '✎', approval: '✓', decision: '⚖', response: '💬', completed: '✔', verified: '★', emergency: '🚨', visitor: '👤', morning: '☀', escalation: '🚨', plan: '🧭', newtask: '🆕', started: '▶' };
+  var NOTE_ICON = { assigned: '📋', changed: '✎', approval: '✓', decision: '⚖', response: '💬', completed: '✔', verified: '★', emergency: '🚨', visitor: '👤', morning: '☀', morning_missed: '⏰', escalation: '🚨', plan: '🧭', newtask: '🆕', started: '▶' };
   function viewNotifications(v) {
     var list = S.notifications || [], un = unreadCount();
     var h = '<div class="page-head"><div><h2>Notifications</h2><div class="sub">New tasks, approvals and responses for you. The same messages are e-mailed to you within a minute.</div></div><div class="spacer"></div>' +
@@ -2058,7 +2058,7 @@
         api('readNotifications', { ids: [id] }, true).then(function () { updateTitle(); }).catch(function () { });
         var n = (S.notifications || []).filter(function (x) { return x.id === id; })[0]; if (n) n.read = 'true';
         if (tid && task(tid)) openTask(tid);
-        else if (n && n.kind === 'morning') location.hash = '#today';
+        else if (n && (n.kind === 'morning' || n.kind === 'morning_missed')) location.hash = '#today';
       };
     });
     if ($('#ntAll')) $('#ntAll').onclick = function () { api('readNotifications', { all: true }).then(function () { render(); }).catch(function (e) { toast(e.message, true); }); };
@@ -2339,14 +2339,25 @@
   }
 
   /* ================= Today's Plan: morning update ================= */
+  /** Who owes a morning update on day d: active staff except the Owner, minus anyone marked leave / holiday / absent (same rule as the 10 am alert). */
+  function offOn(uid, d) { return (S.attendance || []).some(function (a) { return a.user_id === uid && a.date === d && ['leave', 'holiday', 'absent'].indexOf(a.status) >= 0; }); }
+  function morningOwed(d) { return dowOf(d) === 0 ? [] : staff().filter(function (u) { return u.role !== 'owner' && !offOn(u.id, d); }); }
+  function istHour() { return new Date(Date.now() + 330 * 60000).getUTCHours(); }
+  var MISSED_HOUR = 10;
+  function remindBtn(u) {
+    return u.phone ? '<a class="btn sm" target="_blank" rel="noopener" href="https://wa.me/' + esc(waNum(u.phone)) + '?text=' + encodeURIComponent('Good morning ' + u.name.split(' ')[0] + ', please share your morning update on Today\'s Plan: ' + appUrl() + '#today') + '">✆ Remind</a>' : '';
+  }
   function morningPromptHtml() {
     var d = istToday(), h = '';
     if (needsMorning()) h += '<div class="card card-pad attn" style="margin-bottom:16px"><div class="row"><b>☀ Your morning update is pending</b><span class="small muted">Tell the team what you are working on today, who has arrived and what you are waiting for. It counts in your monthly score.</span><span class="spacer"></span><a class="btn sm gold" href="#today">Share now</a></div></div>';
     if (seeTeam() || isPlanner()) {
-      var ppl = staff().filter(function (u) { return u.role !== 'owner'; }), done = ppl.filter(function (u) { return ciOf(u.id, d).length; });
+      var ppl = morningOwed(d), done = ppl.filter(function (u) { return ciOf(u.id, d).length; });
+      var miss = ppl.filter(function (u) { return !ciOf(u.id, d).length && u.id !== me().id; }), late = miss.length && istHour() >= MISSED_HOUR;
       var waiting = (S.checkins || []).filter(function (c) { return c.date === d && hasSt(c.status, 'waiting'); }).length;
-      if (ppl.length && dowOf(d) !== 0) h += '<div class="card card-pad" style="margin-bottom:16px"><div class="row"><b>☀ Morning updates today</b><span class="chip ' + (done.length === ppl.length ? 'ok' : 'no') + '">' + done.length + ' of ' + ppl.length + ' received</span>' +
-        (waiting ? '<span class="st-tag waiting">⏳ ' + waiting + ' waiting for others</span>' : '') + '<span class="spacer"></span><a class="btn sm" href="#today">Open Today\'s Plan</a></div></div>';
+      if (ppl.length) h += '<div class="card card-pad' + (late ? ' attn miss-card' : '') + '" style="margin-bottom:16px"><div class="row"><b>' + (late ? '⏰ Morning update missing' : '☀ Morning updates today') + '</b><span class="chip ' + (done.length === ppl.length ? 'ok' : 'no') + '">' + done.length + ' of ' + ppl.length + ' received</span>' +
+        (waiting ? '<span class="st-tag waiting">⏳ ' + waiting + ' waiting for others</span>' : '') + '<span class="spacer"></span><a class="btn sm" href="#today">Open Today\'s Plan</a></div>' +
+        (late ? '<div class="miss-list">' + miss.map(function (u) { return '<div class="miss-row"><b>' + esc(u.name) + '</b><span class="small muted">no update after ' + MISSED_HOUR + ' am</span><span class="spacer"></span>' + remindBtn(u) + '</div>'; }).join('') + '</div>' : '') +
+        '</div>';
     }
     return h;
   }
@@ -2402,19 +2413,19 @@
     return L.join('\n');
   }
   function teamMorningHtml(d) {
-    var ppl = staff().filter(function (u) { return u.role !== 'owner' || ciOf(u.id, d).length; });
-    var sent = ppl.filter(function (u) { return ciOf(u.id, d).length; });
+    var ppl = staff().filter(function (u) { return u.role !== 'owner' || ciOf(u.id, d).length; }), owed = morningOwed(d);
+    var sent = owed.filter(function (u) { return ciOf(u.id, d).length; });
     var dayRows = (S.checkins || []).filter(function (c) { return c.date === d; });
     var cnt = function (k) { return dayRows.filter(function (c) { return hasSt(c.status, k); }).length; };
     var kp = function (val, label, cls) { return '<div class="card kpi ' + (cls || '') + '" style="cursor:default"><div class="v">' + val + '</div><div class="l">' + label + '</div></div>'; };
-    var h = '<div class="kpis k4">' + kp(sent.length + '/' + ppl.length, 'Updates received', sent.length < ppl.length ? 'amber' : 'green') +
+    var h = '<div class="kpis k4">' + kp(sent.length + '/' + owed.length, 'Updates received', sent.length < owed.length ? (d === istToday() && istHour() < MISSED_HOUR ? 'amber' : 'red') : 'green') +
       kp(cnt('arrived') + cnt('material'), 'Team / material arrived', '') + kp(cnt('waiting'), 'Waiting for others', 'amber') +
       kp(dayRows.filter(function (c) { return c.task_id && (hasSt(c.status, 'working') || hasSt(c.status, 'done_today')); }).length, 'Tasks being worked on', 'green') + '</div>';
     h += '<div class="mb-grid">' + ppl.map(function (u) {
       var rows = ciOf(u.id, d), first = rows.reduce(function (m0, x) { return !m0 || x.at < m0 ? x.at : m0; }, '');
-      return '<div class="card mb-card ' + (rows.length ? 'done' : 'none') + '"><div class="row"><b>' + esc(u.name) + '</b><span class="spacer"></span>' + (rows.length ? '<span class="chip ok">✓ ' + esc(timeOf(first)) + '</span>' : '<span class="chip no">✗ No update yet</span>') + '</div>' +
+      return '<div class="card mb-card ' + (rows.length ? 'done' : 'none') + '"><div class="row"><b>' + esc(u.name) + '</b><span class="spacer"></span>' + (rows.length ? '<span class="chip ok">✓ ' + esc(timeOf(first)) + '</span>' : offOn(u.id, d) ? '<span class="chip">🏖 On leave / off</span>' : '<span class="chip no">✗ No update yet</span>') + '</div>' +
         sentMorningHtml(rows) +
-        (!rows.length && d === istToday() && u.phone ? '<div class="mb-item"><a class="btn sm" target="_blank" rel="noopener" href="https://wa.me/' + esc(waNum(u.phone)) + '?text=' + encodeURIComponent('Good morning ' + u.name.split(' ')[0] + ', please share your morning update on Today\'s Plan: ' + appUrl() + '#today') + '">✆ Remind</a></div>' : '') +
+        (!rows.length && d === istToday() && u.phone && !offOn(u.id, d) ? '<div class="mb-item">' + remindBtn(u) + '</div>' : '') +
         '</div>';
     }).join('') + '</div>';
     return h;

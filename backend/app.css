@@ -612,3 +612,8 @@ details.tr-card summary { cursor: pointer; font-weight: 700; color: var(--navy);
 .kpis.k4 { grid-template-columns: repeat(4, 1fr); }
 @media (max-width: 560px) { .kpis.k4 { grid-template-columns: repeat(2, 1fr); } }
 .rp-cell, .rp .rp-res { user-select: none; -webkit-user-select: none; }
+
+/* v1.6 missed morning update alert */
+.miss-list { margin-top: 10px; border-top: 1px solid var(--line); }
+.miss-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 0; border-bottom: 1px dashed var(--line); }
+.miss-row:last-child { border-bottom: 0; padding-bottom: 0; }
