@@ -285,10 +285,12 @@ var Core = (function () {
 
   /* ---------- attendance (first login / first use of the app each day, IST) ---------- */
   function markAttendance(db, me, sess, env, now) {
-    if (isVisitor(me) || !sess) return;
+    if (!sess || (isVisitor(me) && !isMonitor(me))) return;   // visitor access keeps its fixed Owner-approved window
     var d = istDate(now);
     if (sess.att_date === d) return;
     sess.att_date = d; db.touch('sessions');
+    var renew = addMs(now, SESSION_DAYS * 864e5); if (s(sess.expires_at) < renew) sess.expires_at = renew;   // used daily -> never logged out
+    if (isMonitor(me)) return;
     var has = db.all('attendance').some(function (x) { return x.user_id === me.id && x.date === d; });
     if (!has) db.insert('attendance', { id: env.uid(), user_id: me.id, date: d, first_at: now, status: 'present', marked_by: '', note: '' });
   }

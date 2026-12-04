@@ -1301,7 +1301,7 @@
   function parseJsonSafe(x) { try { return JSON.parse(x || '{}') || {}; } catch (e) { return {}; } }
 
   function viewReports(v) {
-    if ((ui.reports.tab || 'auto') === 'auto' && !isVisitor()) return viewAutoReports(v);
+    if ((ui.reports.tab || 'auto') === 'auto' && (!isVisitor() || isMonitor())) return viewAutoReports(v);
     var plan = canPlan(), team = seeTeam(), f = ui.reports;
     var list = S.reports.filter(function (r) {
       if (f.who && r.user_id !== f.who) return false;
@@ -1311,7 +1311,7 @@
       return true;
     }).sort(function (a, b) { return a.date < b.date ? 1 : a.date > b.date ? -1 : (a.created_at < b.created_at ? 1 : -1); });
     var h = '<div class="page-head"><div><h2>Daily Site Reports</h2><div class="sub">One report per site per day: work done, manpower, material, hindrances and next-day plan.</div></div><div class="spacer"></div>' +
-      (plan ? '<button class="btn" id="csvRep">⇩ Export CSV</button>' : '') + (isVisitor() ? '' : '<button class="btn primary" data-report-new>+ Submit report</button>') + '</div>' + (isVisitor() ? '' : repTabs('manual'));
+      (plan ? '<button class="btn" id="csvRep">⇩ Export CSV</button>' : '') + (isVisitor() ? '' : '<button class="btn primary" data-report-new>+ Submit report</button>') + '</div>' + (isVisitor() && !isMonitor() ? '' : repTabs('manual'));
     if (team) {
       var today = todayStr();
       h += '<div class="card card-pad" style="margin-bottom:16px"><div class="row" style="margin-bottom:8px"><b>Today\'s reporting status</b><span class="small muted">' + esc(fmtD(today)) + '</span></div><div class="chips">' +
