@@ -6,7 +6,8 @@ Static site. No build step, no dependencies — every file here is served as-is.
 
 | Path | Purpose |
 |---|---|
-| `index.html` + page files | The nine public pages |
+| `index.html` + page files | The public pages (home, about, services and capability pages, projects, partners, leadership, careers, contact, insights, company profile) |
+| `2024/`, `p/` | The two insight articles and short redirect pages for old Blogger URLs |
 | `404.html` | Shown by GitHub Pages on a bad URL |
 | `assets/css`, `assets/js` | Stylesheet and behaviour |
 | `assets/img`, `assets/video` | Images, logos, certificates, hero loop |
@@ -55,6 +56,9 @@ DNS changes can take up to 24 hours to propagate.
 
 Edit `build.py` in the parent working folder and run:
 
+    python optimize_media.py    # only after adding or changing images/videos
     python build.py
 
-That regenerates the pages and refreshes this `Ready to Publish` folder.
+That regenerates the pages and refreshes this `Ready to Publish` folder. The files here
+are the optimised publish copy (minified HTML/CSS/JS, WebP images); the readable
+sources stay in the parent folder, so edit those, never these.
