@@ -41,7 +41,13 @@ var Core = (function () {
     allocations: ['id', 'date', 'task_id', 'kind', 'ref_id', 'qty', 'note', 'by', 'at'],
     payplans: ['user_id', 'scheme', 'base', 'step', 'base_month', 'bonus_min', 'bonus_max', 'share_min', 'share_max', 'note', 'updated_at'],
     payroll: ['id', 'month', 'user_id', 'scheme', 'score', 'amount', 'bonus', 'share', 'profit', 'note', 'locked_by', 'locked_at'],
-    dayreports: ['id', 'user_id', 'date', 'emergency', 'activities', 'pending', 'morning', 'resources', 'stats', 'created_at']
+    dayreports: ['id', 'user_id', 'date', 'emergency', 'activities', 'pending', 'morning', 'resources', 'stats', 'created_at'],
+    delays: ['id', 'task_id', 'project_id', 'kind', 'cause', 'party', 'from_date', 'to_date', 'days', 'note', 'status', 'eot', 'by', 'at', 'closed_by', 'closed_at'],
+    materials: ['id', 'name', 'unit', 'category', 'rate', 'min_qty', 'active', 'created_at'],
+    purchases: ['id', 'code', 'supplier', 'project_id', 'task_id', 'items', 'need_by', 'status', 'total', 'note', 'requested_by', 'requested_at', 'decided_by', 'decided_at', 'decision_note', 'updated_at'],
+    stock: ['id', 'material_id', 'project_id', 'task_id', 'kind', 'qty', 'rate', 'purchase_id', 'ref', 'note', 'by', 'at', 'date'],
+    needs: ['id', 'task_id', 'material_id', 'qty', 'note', 'by', 'at'],
+    rates: ['id', 'kind', 'ref_id', 'rate', 'updated_by', 'updated_at']
   };
   var ROLES = {
     owner: 'Owner · Planner & Execution Officer',
@@ -120,7 +126,7 @@ var Core = (function () {
 
   /* ---------- tiny table layer over a store {load(t), save(t, rows)} ---------- */
   var LOG_TABLES = { updates: 1, archive_updates: 1, revisions: 1 };   // only ever appended to
-  var READ_ACTIONS = ['ping', 'state', 'counts', 'history', 'getImages', 'summary', 'siteHistory', 'exportTasks', 'payroll'];
+  var READ_ACTIONS = ['ping', 'state', 'counts', 'history', 'getImages', 'summary', 'siteHistory', 'exportTasks', 'payroll', 'insights'];
   function makeDb(store, track) {
     // Tracks what changed so the backend writes as little as possible:
     //   only new rows -> append; a few edited rows -> patch those rows; deletions -> rewrite the table.
@@ -448,7 +454,7 @@ var Core = (function () {
           active: bool(x.active), created_by: x.created_by, created_at: x.created_at, approved_by: x.approved_by };
       }),
       requests: requests, visitors: visitors, roles: ROLES, window: WIN, rev: (db.find('settings', 'data_rev', 'key') || {}).value || '',
-      checkins: checkins, allocations: allocations, resources: resources, policyVer: POLICY_VER, dayreports: dayreports,
+      checkins: checkins, allocations: allocations, resources: resources, policyVer: POLICY_VER, dayreports: dayreports, plan: planData(db, me, ids, oset0, now),
       serverTime: now
     };
   }
@@ -528,6 +534,18 @@ var Core = (function () {
       case 'summary': return { ok: true, summary: summary(db, me, data) };
       case 'siteHistory': return { ok: true, history: siteHistory(db, me, data) };
       case 'exportTasks': return { ok: true, tasks: exportTasks(db, me) };
+      case 'insights': return { ok: true, insights: insights(db, me, data, now) };
+      case 'pauseTask': pauseTask(db, me, data, env, now); break;
+      case 'resumeTask': result = resumeTask(db, me, data, env, now); break;
+      case 'saveDelay': saveDelay(db, me, data, env, now); break;
+      case 'saveMaterial': result = saveMaterial(db, me, data, env, now); break;
+      case 'savePurchase': result = savePurchase(db, me, data, env, now); break;
+      case 'decidePurchase': decidePurchase(db, me, data, env, now); break;
+      case 'receiveMaterial': receiveMaterial(db, me, data, env, now); break;
+      case 'issueMaterial': issueMaterial(db, me, data, env, now); break;
+      case 'adjustStock': adjustStock(db, me, data, env, now); break;
+      case 'saveNeeds': saveNeeds(db, me, data, env, now); break;
+      case 'saveRate': saveRate(db, me, data, env, now); break;
       default: fail('Unknown action: ' + action);
     }
     result.ok = true;
@@ -846,6 +864,7 @@ var Core = (function () {
       logUpdate(db, env, now, actor, task, 'revised', '', '', 'Revision R' + rev + ': ' +
         tracked.map(function (k) { return TRACKED[k]; }).join(', ') + (reason ? ' - ' + reason : '') + approvalNote(approver));
     }
+    if (s(f.planned_start) && s(f.planned_start) !== s(task.planned_start)) shiftTaskAllocs(db, task, f.planned_start, now);   // machine / crew bookings move with the task
     for (var key in f) task[key] = f[key];
     var ids = listIds(task.assignees);
     task.assignee = ids[0] || task.assignee; task.assignees = ids.join(',');
@@ -940,6 +959,8 @@ var Core = (function () {
     if (gone) startDependents(db, env, now, me, gone, 'deleted');
     db.remove('allocations', function (x) { return x.task_id === id; });
     db.remove('checkins', function (x) { return x.task_id === id; });
+    db.remove('delays', function (x) { return x.task_id === id; });
+    db.remove('needs', function (x) { return x.task_id === id; });
     db.all('tasks').forEach(function (t) { if (t.depends_on === id) { t.depends_on = ''; t.start_rule = ''; } });
     db.remove('tasks', function (t) { return t.id === id; });
     db.remove('updates', function (u) { return u.task_id === id; });
@@ -1607,6 +1628,315 @@ var Core = (function () {
     db.remove('allocations', function (x) { return x.id === s(d.id); });
   }
 
+  /* ================= v1.7: working days, pauses & delays, punch points, materials & purchases, day rates, task insights ================= */
+  function dowD(ds) { return new Date(ds + 'T00:00:00Z').getUTCDay(); }
+  function addD(ds, n) { return new Date(Date.parse(ds + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10); }
+  /** Working days (Mon-Sat) from a to b, both included. */
+  function wdCount(a, b) {
+    if (!a || !b || b < a) return 0;
+    var n = 0, d = a, guard = 0;
+    while (d <= b && guard++ < 4000) { if (dowD(d) !== 0) n++; d = addD(d, 1); }
+    return n;
+  }
+  /** The n-th working day after ds (n = 0 -> ds itself, moved off a Sunday). */
+  function wdAdd(ds, n) {
+    var d = ds; while (dowD(d) === 0) d = addD(d, 1);
+    var step = n < 0 ? -1 : 1, k = Math.abs(n);
+    while (k > 0) { d = addD(d, step); if (dowD(d) !== 0) k--; }
+    return d;
+  }
+  function withDate(iso, ds) { var t = Date.parse(iso), base = Date.parse(istDate(iso) + 'T00:00:00+05:30'); return new Date(Date.parse(ds + 'T00:00:00+05:30') + (t - base)).toISOString(); }
+  function startOf(t) { return s(t.planned_start) || s(t.assigned_at) || s(t.created_at); }
+  /** When a task's start moves, its machine / crew bookings from today on move with it (same working-day offset). */
+  function shiftTaskAllocs(db, task, newStart, now) {
+    var os = istDate(startOf(task)), ns = istDate(newStart), today = istDate(now);
+    if (!os || !ns || os === ns) return 0;
+    var n = 0;
+    db.all('allocations').forEach(function (x) {
+      if (x.task_id !== task.id || x.date < today || x.date < os) return;
+      var nd = wdAdd(ns, wdCount(os, x.date) - (dowD(x.date) === 0 ? 0 : 1));
+      if (nd !== x.date) { x.date = nd; n++; }
+    });
+    if (n) db.touch('allocations');
+    return n;
+  }
+
+  var CAUSES = {
+    row: ['Client / KECL – work front (ROW / space) not given', 'client'],
+    shutdown: ['UGVCL / utility – shutdown or permit not given', 'utility'],
+    approval: ['Client – drawing / approval / inspection pending', 'client'],
+    scope: ['Client – scope change or extra work', 'client'],
+    material: ['Material not received / short', 'supplier'],
+    machine: ['Machine breakdown / not available', 'us'],
+    labour: ['Labour shortage', 'us'],
+    sub: ['Sub-contractor delay', 'sub'],
+    weather: ['Weather / rain', 'weather'],
+    planning: ['Our planning / team shifted to other work', 'us'],
+    other: ['Other', 'us']
+  };
+  var EXCUSABLE = { client: 1, utility: 1, weather: 1 };
+  function canCost(u) { var r = role(u); return r === 'owner' || r === 'manager' || r === 'planner'; }
+  function isStaff(u) { return u && !isVisitor(u) && !isMonitor(u); }
+  function needCause(c) { if (!CAUSES[c]) fail('Choose the reason'); return c; }
+  function openPause(db, taskId) { return db.all('delays').filter(function (x) { return x.task_id === taskId && x.kind === 'pause' && x.status === 'open'; })[0] || null; }
+
+  function pauseTask(db, me, d, env, now) {
+    var t = db.find('tasks', s(d.id)); if (!t || !canSeeTask(db, me, t)) fail('Task not found');
+    if (!canActTask(db, me, t)) fail('Only the responsible officers or a Manager can pause this task');
+    if (OPEN.indexOf(t.status) < 0) fail('Only open tasks can be paused');
+    if (openPause(db, t.id)) fail(t.code + ' is already paused');
+    var cause = needCause(s(d.cause)), note = s(d.note).slice(0, 400), today = istDate(now);
+    if (!note) fail('Write what happened (e.g. KECL did not give the ROW at 28.300)');
+    db.insert('delays', { id: env.uid(), task_id: t.id, project_id: t.project_id, kind: 'pause', cause: cause, party: CAUSES[cause][1], from_date: today, to_date: '', days: '',
+      note: note, status: 'open', eot: '', by: me.id, at: now, closed_by: '', closed_at: '' });
+    var from = t.status;
+    if (from !== 'On Hold') { t.status = 'On Hold'; t.updated_at = now; db.touch('tasks'); }
+    logUpdate(db, env, now, me, t, 'hold', from, 'On Hold', '⏸ Paused – ' + CAUSES[cause][0] + ': ' + note);
+    notifyIds(db, env, now, assigneeIds(t).concat(leaderIds(db, true)), me.id, 'changed', t, '⏸ Paused: ' + t.code + ' ' + t.title, CAUSES[cause][0] + ' – ' + note, false);
+  }
+  function grantEot(db, me, row, t, env, now) {
+    if (!canPlan(me) || !t.due_at || num(row.eot) || !num(row.days)) return 0;
+    var f = taskAsFields(t), nd = wdAdd(istDate(t.due_at), num(row.days));
+    f.due_at = withDate(t.due_at, nd);
+    applyEditTask(db, me, t, f, 'Extension of time: paused ' + row.days + ' working day(s) – ' + CAUSES[row.cause][0], env, now, null);
+    row.eot = String(row.days); db.touch('delays');
+    return num(row.days);
+  }
+  function resumeTask(db, me, d, env, now) {
+    var t = db.find('tasks', s(d.id)); if (!t || !canSeeTask(db, me, t)) fail('Task not found');
+    if (!canActTask(db, me, t)) fail('Only the responsible officers or a Manager can resume this task');
+    var row = openPause(db, t.id); if (!row) fail(t.code + ' is not paused');
+    var today = istDate(now);
+    row.to_date = today; row.days = String(Math.max(1, wdCount(row.from_date, today) - 1)); row.status = 'closed'; row.closed_by = me.id; row.closed_at = now;
+    if (s(d.note)) row.note = row.note + ' | Resumed: ' + s(d.note).slice(0, 300);
+    db.touch('delays');
+    if (t.status === 'On Hold') { t.status = s(t.started_at) ? 'In Progress' : 'Not Started'; t.updated_at = now; db.touch('tasks'); }
+    logUpdate(db, env, now, me, t, 'start', 'On Hold', t.status, '▶ Resumed after ' + row.days + ' working day(s) paused' + (s(d.note) ? ': ' + s(d.note) : ''));
+    var ext = bool(d.eot) ? grantEot(db, me, row, t, env, now) : 0;
+    if (bool(d.eot) && !ext && EXCUSABLE[row.party]) notifyIds(db, env, now, leaderIds(db, true), me.id, 'approval', t, 'Extension asked: ' + t.code + ' paused ' + row.days + ' day(s)', CAUSES[row.cause][0] + '. Open the task -> Delays to grant the extension.', false);
+    return { days: num(row.days), extended: ext };
+  }
+  function saveDelay(db, me, d, env, now) {
+    var id = s(d.id), row = id ? db.find('delays', id) : null;
+    if (row) {   // grant extension on a closed pause, or close / reopen a punch point
+      var t0 = db.find('tasks', row.task_id); if (!t0 || !canSeeTask(db, me, t0)) fail('Not found');
+      if (s(d.op) === 'eot') { if (!canPlan(me)) fail('Only the Owner or Manager can extend the target'); if (row.kind !== 'pause' || row.status !== 'closed') fail('Resume the task first'); if (!grantEot(db, me, row, t0, env, now)) fail('Already extended'); return; }
+      if (s(d.op) === 'delete') { if (!isTop(me) && row.by !== me.id) fail('Only the Owner or the person who wrote it can delete it'); if (row.kind === 'pause' && row.status === 'open') fail('Resume the task first'); db.remove('delays', function (x) { return x.id === row.id; }); return; }
+      if (row.kind !== 'punch') fail('Nothing to change');
+      if (!canActTask(db, me, t0) && !canSchedule(me)) fail('Only the task team can close punch points');
+      row.status = row.status === 'open' ? 'closed' : 'open'; row.closed_by = row.status === 'closed' ? me.id : ''; row.closed_at = row.status === 'closed' ? now : ''; db.touch('delays');
+      logUpdate(db, env, now, me, t0, 'update', '', '', (row.status === 'closed' ? '📌 Punch point closed: ' : '📌 Punch point reopened: ') + row.note);
+      return;
+    }
+    var t = db.find('tasks', s(d.task_id)); if (!t || !canSeeTask(db, me, t)) fail('Task not found');
+    if (!canActTask(db, me, t) && !canSchedule(me)) fail('Only the task team or the planners can add this');
+    var kind = s(d.kind) === 'punch' ? 'punch' : 'delay', note = s(d.note).slice(0, 400);
+    if (!note) fail(kind === 'punch' ? 'Write the punch point' : 'Write what caused the delay');
+    var cause = kind === 'punch' ? (CAUSES[s(d.cause)] ? s(d.cause) : '') : needCause(s(d.cause));
+    var days = kind === 'delay' ? Math.max(0, Math.min(365, Math.round(num(d.days)))) : 0;
+    if (kind === 'delay' && !days) fail('How many working days were lost?');
+    db.insert('delays', { id: env.uid(), task_id: t.id, project_id: t.project_id, kind: kind, cause: cause, party: cause ? CAUSES[cause][1] : '', from_date: s(d.from_date) || istDate(now), to_date: '', days: days ? String(days) : '',
+      note: note, status: kind === 'punch' ? 'open' : 'closed', eot: '', by: me.id, at: now, closed_by: '', closed_at: '' });
+    logUpdate(db, env, now, me, t, 'update', '', '', kind === 'punch' ? '📌 Punch point: ' + note : '⏳ Delay recorded (' + days + ' day' + (days > 1 ? 's' : '') + ') – ' + CAUSES[cause][0] + ': ' + note);
+  }
+
+  /* ---------- materials, purchase requests / POs, stock ---------- */
+  function saveMaterial(db, me, d, env, now) {
+    if (!canSchedule(me)) fail('Only the Owner, Manager or Planner can edit the material list');
+    var name = s(d.name).slice(0, 120); if (!name) fail('Material name is required');
+    var unit = s(d.unit).slice(0, 20) || 'nos';
+    var dup = db.all('materials').filter(function (m) { return m.name.toLowerCase() === name.toLowerCase() && m.id !== s(d.id); })[0];
+    if (dup) fail('"' + name + '" is already in the list');
+    var row = d.id ? db.find('materials', s(d.id)) : null;
+    if (d.id && !row) fail('Material not found');
+    var v = { name: name, unit: unit, category: s(d.category).slice(0, 40), rate: String(Math.max(0, num(d.rate))), min_qty: String(Math.max(0, num(d.min_qty))), active: d.active === false || d.active === 'false' ? 'false' : 'true' };
+    if (row) { for (var k in v) row[k] = v[k]; db.touch('materials'); return { id: row.id }; }
+    var id = env.uid(); v.id = id; v.created_at = now; db.insert('materials', v); return { id: id };
+  }
+  function cleanLines(db, items, needRate) {
+    var out = [], seen = {};
+    (Array.isArray(items) ? items : []).slice(0, 40).forEach(function (it) {
+      var m = db.find('materials', s(it.m)), q = num(it.qty);
+      if (!m) fail('Choose a material on every line');
+      if (!(q > 0)) fail('Enter the quantity for ' + m.name);
+      if (seen[m.id]) fail(m.name + ' is on two lines'); seen[m.id] = 1;
+      out.push({ m: m.id, qty: q, rate: Math.max(0, num(it.rate) || (needRate ? num(m.rate) : 0)), recv: num(it.recv) || 0 });
+    });
+    if (!out.length) fail('Add at least one material');
+    return out;
+  }
+  function nextPrCode(db) { var mx = 0; db.all('purchases').forEach(function (p) { var n = parseInt(s(p.code).replace(/\D/g, ''), 10); if (n > mx) mx = n; }); return 'PR-' + pad(mx + 1, 4); }
+  function savePurchase(db, me, d, env, now) {
+    if (!isStaff(me)) fail('Not allowed');
+    var proj = db.find('projects', s(d.project_id)); if (!proj) fail('Choose the site');
+    var t = s(d.task_id) ? db.find('tasks', s(d.task_id)) : null; if (s(d.task_id) && (!t || !canSeeTask(db, me, t))) fail('Task not found');
+    var lines = cleanLines(db, d.items, true), costOk = canCost(me);
+    var row = d.id ? db.find('purchases', s(d.id)) : null;
+    if (row) {
+      if (row.status !== 'requested') fail('Only a request that is still waiting for approval can be changed');
+      if (row.requested_by !== me.id && !isTop(me)) fail('Only the person who raised it or the Owner can change it');
+      var old = parseJson(row.items); if (!costOk) lines.forEach(function (l) { var o = (old || []).filter(function (x) { return x.m === l.m; })[0]; l.rate = o ? o.rate : l.rate; });
+    }
+    var total = lines.reduce(function (a, l) { return a + l.qty * l.rate; }, 0);
+    var v = { supplier: s(d.supplier).slice(0, 120), project_id: proj.id, task_id: t ? t.id : '', items: JSON.stringify(lines), need_by: s(d.need_by).slice(0, 10), total: String(Math.round(total)), note: s(d.note).slice(0, 400), updated_at: now };
+    if (row) { for (var k in v) row[k] = v[k]; db.touch('purchases'); return { id: row.id, code: row.code }; }
+    v.id = env.uid(); v.code = nextPrCode(db); v.status = 'requested'; v.requested_by = me.id; v.requested_at = now; v.decided_by = ''; v.decided_at = ''; v.decision_note = '';
+    db.insert('purchases', v);
+    var names = lines.map(function (l) { var m = db.find('materials', l.m); return m.name + ' ' + l.qty + ' ' + m.unit; }).join(', ');
+    notifyIds(db, env, now, leaderIds(db, false), me.id, 'approval', null, '🛒 Purchase request ' + v.code + ' – ' + proj.name, me.name + ' asks for: ' + names + (v.need_by ? ' (needed by ' + v.need_by + ')' : '') + (v.supplier ? ' from ' + v.supplier : '') + '. Open Materials -> Purchases to approve.', false);
+    return { id: v.id, code: v.code };
+  }
+  function decidePurchase(db, me, d, env, now) {
+    var p = db.find('purchases', s(d.id)); if (!p) fail('Purchase not found');
+    var dec = s(d.decision), note = s(d.note).slice(0, 300);
+    if (dec === 'approve' || dec === 'reject') {
+      if (!isTop(me)) fail('Only the Owner approves purchases');
+      if (p.status !== 'requested') fail('This request was already ' + p.status);
+      p.status = dec === 'approve' ? 'approved' : 'rejected';
+      if (s(d.supplier)) p.supplier = s(d.supplier).slice(0, 120);
+    } else if (dec === 'cancel') {
+      if (!(canPlan(me) || (p.requested_by === me.id && p.status === 'requested'))) fail('You cannot cancel this purchase');
+      if (['requested', 'approved'].indexOf(p.status) < 0) fail('Only open purchases can be cancelled');
+      p.status = 'cancelled';
+    } else fail('Unknown decision');
+    p.decided_by = me.id; p.decided_at = now; p.decision_note = note; p.updated_at = now; db.touch('purchases');
+    notifyIds(db, env, now, [p.requested_by], me.id, 'decision', null, '🛒 ' + p.code + ' ' + (p.status === 'approved' ? 'approved – order placed' : p.status), note, false);
+  }
+  function stockBal(db) {
+    var bal = {};
+    db.all('stock').forEach(function (x) { var k = x.project_id + '|' + x.material_id; bal[k] = (bal[k] || 0) + (x.kind === 'out' ? -num(x.qty) : num(x.qty)); });
+    return bal;
+  }
+  function receiveMaterial(db, me, d, env, now) {
+    if (!isStaff(me)) fail('Not allowed');
+    var p = s(d.purchase_id) ? db.find('purchases', s(d.purchase_id)) : null, proj;
+    if (s(d.purchase_id)) {
+      if (!p) fail('Purchase not found');
+      if (['approved', 'part'].indexOf(p.status) < 0) fail(p.code + ' is ' + p.status + ' – only approved orders can be received');
+      proj = db.find('projects', p.project_id);
+    } else proj = db.find('projects', s(d.project_id));
+    if (!proj) fail('Choose the site');
+    var got = cleanLines(db, d.items, false), plines = p ? parseJson(p.items) : null, ref = s(d.ref).slice(0, 60), date = s(d.date) || istDate(now);
+    got.forEach(function (g) {
+      var pl = plines ? plines.filter(function (x) { return x.m === g.m; })[0] : null;
+      if (p && !pl) fail('That material is not on ' + p.code);
+      var mat = db.find('materials', g.m);
+      db.insert('stock', { id: env.uid(), material_id: g.m, project_id: proj.id, task_id: p ? p.task_id : '', kind: 'in', qty: String(g.qty), rate: String(pl ? pl.rate : (g.rate || num(mat.rate))),
+        purchase_id: p ? p.id : '', ref: ref, note: s(d.note).slice(0, 300), by: me.id, at: now, date: date });
+      if (pl) pl.recv = num(pl.recv) + g.qty;
+    });
+    if (p) {
+      p.items = JSON.stringify(plines);
+      p.status = plines.every(function (x) { return num(x.recv) >= num(x.qty); }) ? 'received' : 'part'; p.updated_at = now; db.touch('purchases');
+      notifyIds(db, env, now, [p.requested_by].concat(leaderIds(db, true)), me.id, 'changed', null, '📦 Material received at ' + proj.name + (p ? ' – ' + p.code : ''), (p.status === 'received' ? 'Fully received' : 'Part received') + (ref ? ' · challan / bill ' + ref : '') + ' · by ' + me.name, false);
+    }
+  }
+  function issueMaterial(db, me, d, env, now) {
+    if (!isStaff(me)) fail('Not allowed');
+    var t = db.find('tasks', s(d.task_id)); if (!t || !canSeeTask(db, me, t)) fail('Task not found');
+    var lines = cleanLines(db, d.items, false), bal = stockBal(db), back = s(d.kind) === 'return';
+    lines.forEach(function (l) {
+      var mat = db.find('materials', l.m), have = bal[t.project_id + '|' + l.m] || 0;
+      if (!back && l.qty > have + 1e-9) fail('Only ' + have + ' ' + mat.unit + ' of ' + mat.name + ' in stock at this site – record the receipt first');
+      if (back) { var used = db.all('stock').filter(function (x) { return x.task_id === t.id && x.material_id === l.m; }).reduce(function (a, x) { return a + (x.kind === 'out' ? num(x.qty) : x.kind === 'return' ? -num(x.qty) : 0); }, 0); if (l.qty > used + 1e-9) fail('Only ' + used + ' ' + mat.unit + ' of ' + mat.name + ' was issued to ' + t.code); }
+      var lastIn = db.all('stock').filter(function (x) { return x.kind === 'in' && x.material_id === l.m && x.project_id === t.project_id; }).sort(function (a, b) { return a.at < b.at ? 1 : -1; })[0];
+      db.insert('stock', { id: env.uid(), material_id: l.m, project_id: t.project_id, task_id: t.id, kind: back ? 'return' : 'out', qty: String(l.qty), rate: String(lastIn ? num(lastIn.rate) : num(mat.rate)),
+        purchase_id: '', ref: '', note: s(d.note).slice(0, 300), by: me.id, at: now, date: istDate(now) });
+    });
+    logUpdate(db, env, now, me, t, 'update', '', '', (back ? '↩ Material returned: ' : '📦 Material used: ') + lines.map(function (l) { var m = db.find('materials', l.m); return m.name + ' ' + l.qty + ' ' + m.unit; }).join(', '));
+  }
+  function adjustStock(db, me, d, env, now) {
+    if (!canSchedule(me)) fail('Only the Owner, Manager or Planner can correct stock');
+    var proj = db.find('projects', s(d.project_id)), m = db.find('materials', s(d.m)), q = num(d.qty);
+    if (!proj || !m) fail('Choose the site and material'); if (!q) fail('Enter + or − quantity');
+    if (!s(d.note)) fail('Write why (opening stock, count difference, damage…)');
+    var have = stockBal(db)[proj.id + '|' + m.id] || 0; if (have + q < -1e-9) fail('Stock cannot go below zero (now ' + have + ')');
+    db.insert('stock', { id: env.uid(), material_id: m.id, project_id: proj.id, task_id: '', kind: 'adjust', qty: String(q), rate: String(num(m.rate)), purchase_id: '', ref: '', note: s(d.note).slice(0, 300), by: me.id, at: now, date: istDate(now) });
+  }
+  function saveNeeds(db, me, d, env, now) {
+    if (!canSchedule(me)) fail('Only the Owner, Manager or Planner can set the materials a task needs');
+    var t = db.find('tasks', s(d.task_id)); if (!t || !canSeeTask(db, me, t)) fail('Task not found');
+    var lines = Array.isArray(d.items) && d.items.length ? cleanLines(db, d.items, false) : [];
+    db.remove('needs', function (x) { return x.task_id === t.id; });
+    lines.forEach(function (l) { db.insert('needs', { id: env.uid(), task_id: t.id, material_id: l.m, qty: String(l.qty), note: '', by: me.id, at: now }); });
+  }
+  function saveRate(db, me, d, env, now) {
+    if (!canPlan(me)) fail('Only the Owner or Manager can set day rates');
+    var kind = s(d.kind), ref = s(d.ref_id), rate = Math.max(0, num(d.rate));
+    if (['supervisor', 'sub', 'machine', 'crew'].indexOf(kind) < 0 || !ref) fail('Choose what the rate is for');
+    var row = db.all('rates').filter(function (x) { return x.kind === kind && x.ref_id === ref; })[0];
+    if (row) { row.rate = String(rate); row.updated_by = me.id; row.updated_at = now; db.touch('rates'); }
+    else db.insert('rates', { id: env.uid(), kind: kind, ref_id: ref, rate: String(rate), updated_by: me.id, updated_at: now });
+  }
+
+  /** v1.7 data for the app (staff only; money only for the Owner, Manager and Planner). */
+  function planData(db, me, ids, oset0, now) {
+    if (!isStaff(me)) return {};
+    var money = canCost(me), keep = function (x) { return !x.task_id || ids[x.task_id]; }, cut = istDate(addMs(now, -120 * 864e5));
+    var strip = function (o, keys) { if (!money) keys.forEach(function (k) { o[k] = ''; }); return o; };
+    var mats = db.all('materials').map(function (m) { return strip({ id: m.id, name: m.name, unit: m.unit, category: m.category, rate: num(m.rate), min_qty: num(m.min_qty), active: bool(m.active) }, ['rate']); });
+    var purchases = db.all('purchases').filter(function (p) { return keep(p) && (['requested', 'approved', 'part'].indexOf(p.status) >= 0 || istDate(p.updated_at || p.requested_at) >= cut); }).map(function (p) {
+      var it = parseJson(p.items); it = Array.isArray(it) ? it : []; if (!money) it.forEach(function (l) { l.rate = ''; });
+      return strip({ id: p.id, code: p.code, supplier: p.supplier, project_id: p.project_id, task_id: p.task_id, items: it, need_by: p.need_by, status: p.status, total: num(p.total), note: p.note,
+        requested_by: oset0[p.requested_by] ? '' : p.requested_by, requested_at: p.requested_at, decided_by: oset0[p.decided_by] ? '' : p.decided_by, decided_at: p.decided_at, decision_note: p.decision_note }, ['total']);
+    });
+    var bal = stockBal(db), balances = Object.keys(bal).map(function (k) { var p = k.split('|'); return { project_id: p[0], m: p[1], qty: Math.round(bal[k] * 1000) / 1000 }; });
+    var used = {}; db.all('stock').forEach(function (x) { if (x.task_id && (x.kind === 'out' || x.kind === 'return')) { var k = x.task_id + '|' + x.material_id; used[k] = (used[k] || 0) + (x.kind === 'out' ? num(x.qty) : -num(x.qty)); } });
+    var stock = db.all('stock').filter(function (x) { return keep(x) && (x.date || istDate(x.at)) >= cut; }).sort(function (a, b) { return a.at < b.at ? 1 : -1; }).slice(0, 400).map(function (x) {
+      return strip({ id: x.id, m: x.material_id, project_id: x.project_id, task_id: x.task_id, kind: x.kind, qty: num(x.qty), rate: num(x.rate), purchase_id: x.purchase_id, ref: x.ref, note: x.note, by: oset0[x.by] ? '' : x.by, at: x.at, date: x.date || istDate(x.at) }, ['rate']);
+    });
+    var needs = db.all('needs').filter(function (x) { return ids[x.task_id]; }).map(function (x) { return { task_id: x.task_id, m: x.material_id, qty: num(x.qty), used: used[x.task_id + '|' + x.material_id] || 0 }; });
+    var delays = db.all('delays').filter(function (x) { return ids[x.task_id]; }).map(function (x) {
+      return { id: x.id, task_id: x.task_id, kind: x.kind, cause: x.cause, party: x.party, from_date: x.from_date, to_date: x.to_date, days: num(x.days), note: x.note, status: x.status, eot: num(x.eot), by: oset0[x.by] ? '' : x.by, at: x.at, closed_at: x.closed_at };
+    });
+    var rates = money ? db.all('rates').filter(function (x) { return !(x.kind === 'supervisor' && oset0[x.ref_id]); }).map(function (x) { return { kind: x.kind, ref_id: x.ref_id, rate: num(x.rate) }; }) : [];
+    var causes = {}; Object.keys(CAUSES).forEach(function (k) { causes[k] = { label: CAUSES[k][0], party: CAUSES[k][1], excusable: !!EXCUSABLE[CAUSES[k][1]] }; });
+    return { materials: mats, purchases: purchases, balances: balances, stock: stock, needs: needs, delays: delays, rates: rates, causes: causes, canCost: money };
+  }
+
+  /** Task insights: who was occupied how many working days, what it cost, how late and why. */
+  function insights(db, me, d, now) {
+    if (!canSchedule(me)) fail('Only the Owner, Manager or Planner can open task insights');
+    var money = canCost(me), today = istDate(now), oset0 = isTop(me) ? {} : ownerIdSet(db), proj = s(d && d.project_id), cut = istDate(addMs(now, -400 * 864e5));
+    var rate = {}; if (money) db.all('rates').forEach(function (x) { rate[x.kind + '|' + x.ref_id] = num(x.rate); });
+    var base = {}; db.all('revisions').forEach(function (r) { if (r.field === TRACKED.due_at && r.task_id && s(r.old_value)) { var b = base[r.task_id]; if (!b || r.at < b.at) base[r.task_id] = { at: r.at, v: s(r.old_value) }; } });
+    var al = {}; db.all('allocations').forEach(function (x) { (al[x.task_id] = al[x.task_id] || []).push(x); });
+    var mat = {}; db.all('stock').forEach(function (x) { if (x.task_id && (x.kind === 'out' || x.kind === 'return')) mat[x.task_id] = (mat[x.task_id] || 0) + (x.kind === 'out' ? 1 : -1) * num(x.qty) * num(x.rate); });
+    var dl = {}; db.all('delays').forEach(function (x) { (dl[x.task_id] = dl[x.task_id] || []).push(x); });
+    var rows = [];
+    db.all('tasks').forEach(function (t) {
+      if (!canSeeTask(db, me, t) || t.status === 'Cancelled' || (proj && t.project_id !== proj)) return;
+      var st = istDate(startOf(t)); if (!st) return;
+      var end = s(t.completed_at) ? istDate(t.completed_at) : today, open = OPEN.indexOf(t.status) >= 0;
+      if (s(t.completed_at) && end < cut) return;
+      if (open && st > today) end = st;
+      var bDue = base[t.id] ? istDate(base[t.id].v) : (s(t.due_at) ? istDate(t.due_at) : ''), due = s(t.due_at) ? istDate(t.due_at) : '';
+      var planned = bDue ? wdCount(st, bDue) : 0, actual = st <= today ? wdCount(st, end > today ? today : end) : 0;
+      var lateTo = open ? today : end, late = due && lateTo > due ? wdCount(addD(due, 1), lateTo) : 0, slip = bDue && lateTo > bDue ? wdCount(addD(bDue, 1), lateTo) : 0;
+      var paused = 0, byParty = {}, causes = {}, punchOpen = 0, punchAll = 0;
+      (dl[t.id] || []).forEach(function (x) {
+        if (x.kind === 'punch') { punchAll++; if (x.status === 'open') punchOpen++; return; }
+        var n = x.kind === 'pause' && x.status === 'open' ? Math.max(1, wdCount(x.from_date, today) - 1) : num(x.days);
+        if (x.kind === 'pause') paused += n;
+        byParty[x.party] = (byParty[x.party] || 0) + n; causes[x.cause] = (causes[x.cause] || 0) + n;
+      });
+      var workDays = Math.max(0, actual - paused), people = [];
+      assigneeIds(t).forEach(function (u) { if (!oset0[u]) people.push({ kind: 'supervisor', ref_id: u, days: workDays }); });
+      if (t.subcontractor_id) people.push({ kind: 'sub', ref_id: t.subcontractor_id, days: workDays });
+      var res = {}; (al[t.id] || []).forEach(function (x) { if (x.date > today) return; var k = x.kind + '|' + x.ref_id; res[k] = (res[k] || 0) + (num(x.qty) || 1); });
+      Object.keys(res).forEach(function (k) { var p = k.split('|'); people.push({ kind: p[0], ref_id: p[1], days: res[k] }); });
+      var row = { id: t.id, code: t.code, title: t.title, project_id: t.project_id, status: t.status, progress: num(t.progress), start: st, due: due, base_due: bDue, end: open ? '' : end,
+        planned: planned, actual: actual, late: late, slip: slip, paused: paused, by_party: byParty, causes: causes, punch_open: punchOpen, punch_all: punchAll, revisions: num(t.revision), use: people };
+      if (money) {
+        var c = { supervisor: 0, sub: 0, machine: 0, crew: 0, material: Math.round(mat[t.id] || 0) };
+        people.forEach(function (p) { p.cost = Math.round(p.days * (rate[p.kind + '|' + p.ref_id] || 0)); c[p.kind] += p.cost; });
+        c.total = c.supervisor + c.sub + c.machine + c.crew + c.material; row.cost = c;
+      }
+      rows.push(row);
+    });
+    return { rows: rows, money: money };
+  }
+
   /* ---------- emergencies not resolved on time: reminder every 12 hours ---------- */
   function escalateEmergencies(store, env) {
     var db = makeDb(store), now = nowIso(env), nowMs = Date.parse(now), n = 0;
@@ -1876,7 +2206,7 @@ var Core = (function () {
 
   return { TABLES: TABLES, ROLES: ROLES, STATUSES: STATUSES, OPEN: OPEN, PRIORITIES: PRIORITIES, CATEGORIES: CATEGORIES,
     handle: handle, setup: setup, resetPasswords: resetPasswords, prepareEmails: prepareEmails, markEmailed: markEmailed, prepareDigests: prepareDigests, maintenance: maintenance,
-    prepareMorning: prepareMorning, missedMorning: missedMorning, escalateEmergencies: escalateEmergencies, buildDayReport: buildDayReport, READ_ACTIONS: READ_ACTIONS, payBand: payBand, CHECKIN_ST: CHECKIN_ST, DAY_ST: DAY_ST, SCORE_W: SCORE_W, sha256: sha256, hashPassword: hashPassword };
+    prepareMorning: prepareMorning, missedMorning: missedMorning, escalateEmergencies: escalateEmergencies, buildDayReport: buildDayReport, READ_ACTIONS: READ_ACTIONS, payBand: payBand, wdAdd: wdAdd, wdCount: wdCount, CAUSES: CAUSES, CHECKIN_ST: CHECKIN_ST, DAY_ST: DAY_ST, SCORE_W: SCORE_W, sha256: sha256, hashPassword: hashPassword };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = Core;
